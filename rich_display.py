@@ -1,6 +1,19 @@
-"""Compatibility shim for rich_display → daily_github_pulse.display.rich."""
+"""Compatibility shim for rich_display → daily_github_pulse.display.rich.
+
+.. deprecated::
+    Import from ``daily_github_pulse.display.rich`` instead.
+    This shim will be removed in a future release.
+"""
 
 from __future__ import annotations
+
+import warnings as _warnings
+
+_warnings.warn(
+    "rich_display is deprecated; import from daily_github_pulse.display.rich instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import sys
 from pathlib import Path

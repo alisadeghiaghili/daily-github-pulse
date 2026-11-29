@@ -98,7 +98,10 @@ class GiteaClient(ForgeClient):
             repos_data = data.get("data", []) if isinstance(data, dict) else data
         except RateLimitError:
             raise
-        except Exception:
+        except Exception as exc:
+            import sys as _sys
+
+            print(f"  ⚠  Gitea search failed: {exc}", file=_sys.stderr)
             return {}
         finally:
             session.close()
@@ -184,28 +187,34 @@ class GiteaClient(ForgeClient):
         return users
 
     def fetch_readme(self, full_name: str, max_chars: int = 800) -> str:
-        """Fetch README snippet from Gitea/Codeberg."""
-        try:
-            resp = requests.get(
-                f"{self.base_url}/repos/{full_name}/raw/README",
-                headers=self._get_headers(),
-                timeout=10,
-            )
-            if resp.status_code == 404:
-                # Try common README extensions
-                for ext in ["md", "MD", "rst", "txt"]:
-                    resp = requests.get(
-                        f"{self.base_url}/repos/{full_name}/raw/README.{ext}",
-                        headers=self._get_headers(),
-                        timeout=10,
-                    )
-                    if resp.status_code == 200:
-                        break
-            if resp.status_code != 200:
-                return ""
-            return resp.text[:max_chars]
-        except (requests.RequestException, UnicodeDecodeError):
-            return ""
+        """Fetch README snippet from Gitea/Codeberg.
+
+        Tries multiple README filenames in parallel for speed.
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        candidates = ["README", "README.md", "README.MD", "README.rst", "README.txt"]
+
+        def _try(name: str) -> tuple[str, str | None]:
+            try:
+                resp = requests.get(
+                    f"{self.base_url}/repos/{full_name}/raw/{name}",
+                    headers=self._get_headers(),
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    return name, resp.text[:max_chars]
+            except (requests.RequestException, UnicodeDecodeError):
+                pass
+            return name, None
+
+        with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+            futures = {pool.submit(_try, c): c for c in candidates}
+            for future in as_completed(futures):
+                name, content = future.result()
+                if content is not None:
+                    return content
+        return ""
 
     def get_token_env_var(self) -> str:
         """Return the env var name for Gitea token."""

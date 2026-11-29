@@ -61,8 +61,11 @@ class SearchQuery:
 
     @property
     def since_date(self) -> str:
-        """ISO calendar date for ``today - since_days`` (local timezone)."""
-        return (date.today() - timedelta(days=self.since_days)).isoformat()
+        """ISO calendar date for ``today - since_days`` (UTC)."""
+        from datetime import datetime, timezone
+
+        today_utc = datetime.now(timezone.utc).date()
+        return (today_utc - timedelta(days=self.since_days)).isoformat()
 
     def validate(self) -> "SearchQuery":
         """

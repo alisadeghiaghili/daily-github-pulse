@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-PERIOD_DAYS: dict[str, int] = {
-    "day": 1,
-    "week": 7,
-    "month": 30,
-}
+from types import MappingProxyType
+
+PERIOD_DAYS: dict[str, int] = MappingProxyType(
+    {  # type: ignore[assignment]
+        "day": 1,
+        "week": 7,
+        "month": 30,
+    }
+)
 
 
 def resolve_period(period: str | None, days: int) -> int:

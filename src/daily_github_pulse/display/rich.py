@@ -120,26 +120,42 @@ def format_velocity_markup(delta: int | None, velocity: float | None = None) -> 
 # Public: header
 # ──────────────────────────────────────────────────────────────────────────────
 
-def print_header(since_days: int, mode: str = "repos") -> None:
+def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -> None:
     """
     Print a decorative header panel.
 
     Args:
         since_days: Look-back window in days.
         mode:       ``"repos"`` or ``"developers"``.
+        wildcard:   When True, shows ``Wildcard : enabled`` in the
+                    plain-text fallback (restores the v2.x session header).
     """
-    if not RICH_AVAILABLE:
-        label = "Trending Developers" if mode == "developers" else "Trending Repositories"
-        print(f"\n🔍  {label}  (last {since_days} day{'s' if since_days != 1 else ''})\n")
-        return
+    from daily_github_pulse import VERSION
+    import os as _os
 
     label = "Trending Developers" if mode == "developers" else "Trending Repositories"
     day_str = f"{since_days} day{'s' if since_days != 1 else ''}"
+
+    if not RICH_AVAILABLE:
+        print(f"\n🔍  {label}  (last {day_str})")
+        auth = "Authenticated" if _os.getenv("GITHUB_TOKEN") else "Unauthenticated (60 req/hr limit)"
+        print(f"  Auth     : {auth}")
+        if wildcard:
+            print(f"  Wildcard : enabled")
+        print()
+        return
+
+    info_lines = [
+        f"[bold cyan]🔍  {label}[/bold cyan]  "
+        f"[dim]— last {day_str}[/dim]",
+        f"[dim]v{VERSION}  ·  "
+        + ("[green]Authenticated[/green]" if _os.getenv("GITHUB_TOKEN") else "[yellow]Unauthenticated (60 req/hr)[/yellow]")
+        + (f"  ·  [cyan]Wildcard enabled[/cyan]" if wildcard else ""),
+    ]
     console.print()
     console.print(
         Panel(
-            f"[bold cyan]🔍  {label}[/bold cyan]  "
-            f"[dim]— last {day_str}[/dim]",
+            "\n".join(info_lines),
             box=box.DOUBLE_EDGE,
             border_style="cyan",
             expand=False,
@@ -273,22 +289,44 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
         console.print()
 
 
-def _print_repo_plain(repo: dict, rank: int, snapshots: dict) -> None:
+def _print_repo_plain(repo, rank: int, snapshots: dict) -> None:
     """Minimal plain-text fallback for a single repo (no Rich)."""
     from daily_github_pulse.core.velocity import daily_velocity, star_delta
     from daily_github_pulse.display.plain import format_velocity
-    delta    = star_delta(repo, snapshots)
+    from daily_github_pulse.forges.base import ForgeRepo as _ForgeRepo
+
+    delta = star_delta(repo, snapshots)
     velocity = daily_velocity(repo, snapshots)
+
+    if isinstance(repo, _ForgeRepo):
+        full_name = repo.full_name
+        stars = repo.stars
+        forks = repo.forks
+        lang = repo.language or "N/A"
+        desc = (repo.description or "No description")[:80]
+        created = repo.created_at[:10]
+        updated = repo.updated_at[:10]
+        url = repo.url
+    else:
+        full_name = repo["full_name"]
+        stars = repo["stargazers_count"]
+        forks = repo["forks_count"]
+        lang = repo.get("language") or "N/A"
+        desc = (repo.get("description") or "No description")[:80]
+        created = repo["created_at"][:10]
+        updated = repo["updated_at"][:10]
+        url = repo["html_url"]
+
     print(
         f"{'=' * 70}\n"
-        f"#{rank}  {repo['full_name']}\n"
-        f"    Stars: {repo['stargazers_count']:,}  "
-        f"Forks: {repo['forks_count']:,}  "
-        f"Lang: {repo.get('language') or 'N/A'}\n"
+        f"#{rank}  {full_name}\n"
+        f"    Stars: {stars:,}  "
+        f"Forks: {forks:,}  "
+        f"Lang: {lang}\n"
         f"{format_velocity(delta, velocity)}\n"
-        f"    Created: {repo['created_at'][:10]}  |  Updated: {repo['updated_at'][:10]}\n"
-        f"    {(repo.get('description') or 'No description')[:80]}\n"
-        f"    {repo['html_url']}\n"
+        f"    Created: {created}  |  Updated: {updated}\n"
+        f"    {desc}\n"
+        f"    {url}\n"
     )
 
 

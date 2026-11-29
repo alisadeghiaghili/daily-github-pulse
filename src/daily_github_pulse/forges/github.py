@@ -227,7 +227,7 @@ class GitHubClient(ForgeClient):
                 )
                 detail_resp.raise_for_status()
                 d = detail_resp.json()
-            except (requests.RequestException, Exception):
+            except requests.RequestException:
                 # Fall back to raw search data
                 d = user
 

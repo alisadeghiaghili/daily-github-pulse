@@ -471,7 +471,7 @@ class TestBuildKeywordQualifier:
 
     def test_single_multi_word_keyword_is_quoted_as_phrase(self):
         result = m.build_keyword_qualifier(["LLM agent"])
-        assert '"LLM agent"' in result
+        assert '"LLM agent" in:name,description' in result
         assert '"LLM" "agent"' not in result
 
     def test_single_keyword_appends_in_scope(self):
@@ -481,31 +481,40 @@ class TestBuildKeywordQualifier:
         assert "in:name,description" in m.build_keyword_qualifier(["MCP"])
 
     def test_two_keywords_joined_with_and_by_default(self):
-        assert '"LLM" AND "agent"' in m.build_keyword_qualifier(["LLM", "agent"])
+        result = m.build_keyword_qualifier(["LLM", "agent"])
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
 
     def test_three_keywords_joined_with_and(self):
-        assert '"LLM" AND "agent" AND "python"' in m.build_keyword_qualifier(["LLM", "agent", "python"])
+        result = m.build_keyword_qualifier(["LLM", "agent", "python"])
+        assert '"LLM" in:name,description AND "agent" in:name,description AND "python" in:name,description' in result
 
     def test_two_keywords_joined_with_or(self):
-        assert '"LLM" OR "GPT"' in m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="OR")
+        result = m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="OR")
+        assert '"LLM" in:name,description OR "GPT" in:name,description' in result
 
     def test_three_keywords_joined_with_or(self):
-        assert '"LLM" OR "GPT" OR "Claude"' in m.build_keyword_qualifier(["LLM", "GPT", "Claude"], keyword_op="OR")
+        result = m.build_keyword_qualifier(["LLM", "GPT", "Claude"], keyword_op="OR")
+        assert '"LLM" in:name,description OR "GPT" in:name,description OR "Claude" in:name,description' in result
 
     def test_or_connector_does_not_produce_and(self):
-        assert '"LLM" AND "GPT"' not in m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="OR")
+        result = m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="OR")
+        assert " AND " not in result
 
     def test_keyword_op_lowercase_and_accepted(self):
-        assert '"LLM" AND "agent"' in m.build_keyword_qualifier(["LLM", "agent"], keyword_op="and")
+        result = m.build_keyword_qualifier(["LLM", "agent"], keyword_op="and")
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
 
     def test_keyword_op_lowercase_or_accepted(self):
-        assert '"LLM" OR "GPT"' in m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="or")
+        result = m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="or")
+        assert '"LLM" in:name,description OR "GPT" in:name,description' in result
 
     def test_keyword_op_mixed_case_accepted(self):
-        assert '"LLM" AND "agent"' in m.build_keyword_qualifier(["LLM", "agent"], keyword_op="And")
+        result = m.build_keyword_qualifier(["LLM", "agent"], keyword_op="And")
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
 
     def test_keyword_op_with_whitespace_accepted(self):
-        assert '"LLM" AND "agent"' in m.build_keyword_qualifier(["LLM", "agent"], keyword_op="  AND  ")
+        result = m.build_keyword_qualifier(["LLM", "agent"], keyword_op="  AND  ")
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
 
     def test_invalid_keyword_op_raises_value_error(self):
         with pytest.raises(ValueError, match="keyword_op"):
@@ -537,12 +546,12 @@ class TestBuildKeywordQualifier:
 
     def test_and_plus_not(self):
         result = m.build_keyword_qualifier(["LLM", "agent"], keyword_op="AND", keyword_not=["benchmark"])
-        assert '"LLM" AND "agent"' in result
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
         assert 'NOT "benchmark"' in result
 
     def test_or_plus_not(self):
         result = m.build_keyword_qualifier(["LLM", "GPT"], keyword_op="OR", keyword_not=["survey"])
-        assert '"LLM" OR "GPT"' in result
+        assert '"LLM" in:name,description OR "GPT" in:name,description' in result
         assert 'NOT "survey"' in result
 
     def test_empty_keywords_returns_empty_string(self):
@@ -556,13 +565,24 @@ class TestBuildKeywordQualifier:
         assert '"LLM"' in result
         assert '"  LLM  "' not in result
 
-    def test_in_scope_appears_once_regardless_of_keyword_count(self):
+    def test_in_scope_appears_per_term(self):
+        # Each term carries its own in: scope (GitHub binds in: to the
+        # immediately-preceding term).
         result = m.build_keyword_qualifier(["LLM", "GPT", "Claude"], keyword_op="OR", search_in="name,description")
-        assert result.count("in:name,description") == 1
+        assert result.count("in:name,description") == 3
 
     def test_invalid_search_in_raises_value_error(self):
         with pytest.raises(ValueError, match="Invalid search_in"):
             m.build_keyword_qualifier(["LLM"], search_in="topics")
+
+    def test_wildcard_expanded_term_not_quoted_as_phrase(self):
+        """B1 regression: a wildcard-expanded term like '(analyse OR analyze)'
+        must NOT be wrapped in an extra pair of double-quotes, otherwise
+        GitHub matches the literal phrase instead of the boolean OR."""
+        result = m.build_keyword_qualifier(["(analyse OR analyze)", "LLM"])
+        assert '"(analyse OR analyze)"' not in result
+        assert "(analyse OR analyze) in:name,description" in result
+        assert '"LLM" in:name,description' in result
 
 
 # ──────────────────────────────────────────────
@@ -588,14 +608,14 @@ class TestSearchTrendingReposMultiKeyword:
         mock_get.return_value = _mock_response([])
         m.search_trending_repos(keywords=["LLM", "agent"], keyword_op="AND")
         for c in mock_get.call_args_list:
-            assert '"LLM" AND "agent"' in c.kwargs["params"]["q"]
+            assert '"LLM" in:name,description AND "agent" in:name,description' in c.kwargs["params"]["q"]
 
     @patch("github_repo_of_the_day.requests.get")
     def test_two_keywords_or_both_appear_in_query(self, mock_get):
         mock_get.return_value = _mock_response([])
         m.search_trending_repos(keywords=["LLM", "GPT"], keyword_op="OR")
         for c in mock_get.call_args_list:
-            assert '"LLM" OR "GPT"' in c.kwargs["params"]["q"]
+            assert '"LLM" in:name,description OR "GPT" in:name,description' in c.kwargs["params"]["q"]
 
     @patch("github_repo_of_the_day.requests.get")
     def test_keyword_not_produces_not_clause_in_query(self, mock_get):
@@ -619,11 +639,11 @@ class TestSearchTrendingReposMultiKeyword:
             assert "created:>=" in q or "pushed:>=" in q
 
     @patch("github_repo_of_the_day.requests.get")
-    def test_multi_keyword_in_scope_appears_once(self, mock_get):
+    def test_multi_keyword_in_scope_appears_per_term(self, mock_get):
         mock_get.return_value = _mock_response([])
         m.search_trending_repos(keywords=["LLM", "GPT", "Claude"], keyword_op="OR", search_in="name,description")
         for c in mock_get.call_args_list:
-            assert c.kwargs["params"]["q"].count("in:name,description") == 1
+            assert c.kwargs["params"]["q"].count("in:name,description") == 3
 
     @patch("github_repo_of_the_day.requests.get")
     def test_keywords_and_keyword_both_raise_value_error(self, mock_get):
@@ -871,11 +891,12 @@ class TestParseBooleanQuery:
 #
 # Serialisation rules:
 #   Term(value, negated=False) → '"value"'
-#   Term(value, negated=True)  → 'NOT "value"'
-#   BoolNode("AND", [A, B])    → '<A> AND <B> in:<search_in>'
-#   BoolNode("OR",  [A, B])    → '<A> OR <B> in:<search_in>'
-#   Nested BoolNode            → '(<inner>) AND/OR … in:<search_in>'
-#   in: qualifier appears exactly once (after the outermost node)
+#   Term(value, negated=True)  → 'NOT "value" in:<search_in>'
+#   BoolNode("AND", [A, B])    → '<A> AND <B>'  (each leaf carries its own in:)
+#   BoolNode("OR",  [A, B])    → '<A> OR <B>'   (each leaf carries its own in:)
+#   Nested BoolNode            → '(<inner-leaves with in:>) AND …'
+#   in: qualifier appears once per leaf term (GitHub binds in: to the
+#   immediately-preceding term)
 # ──────────────────────────────────────────────
 
 class TestBuildKeywordQualifierFromAST:
@@ -884,12 +905,12 @@ class TestBuildKeywordQualifierFromAST:
     def test_term_node_produces_quoted_value(self):
         node = m.Term("LLM")
         result = m.build_keyword_qualifier(node)
-        assert '"LLM"' in result
+        assert '"LLM" in:name,description' in result
 
     def test_negated_term_node_produces_not_clause(self):
         node = m.Term("benchmark", negated=True)
         result = m.build_keyword_qualifier(node)
-        assert 'NOT "benchmark"' in result
+        assert 'NOT "benchmark" in:name,description' in result
 
     def test_term_node_appends_in_scope(self):
         node = m.Term("LLM")
@@ -899,43 +920,45 @@ class TestBuildKeywordQualifierFromAST:
     def test_bool_node_and_serialised_correctly(self):
         node = m.BoolNode("AND", [m.Term("LLM"), m.Term("agent")])
         result = m.build_keyword_qualifier(node)
-        assert '"LLM" AND "agent"' in result
+        assert '"LLM" in:name,description AND "agent" in:name,description' in result
 
     def test_bool_node_or_serialised_correctly(self):
         node = m.BoolNode("OR", [m.Term("LLM"), m.Term("GPT")])
         result = m.build_keyword_qualifier(node)
-        assert '"LLM" OR "GPT"' in result
+        assert '"LLM" in:name,description OR "GPT" in:name,description' in result
 
     def test_nested_bool_node_inner_group_is_parenthesised(self):
         """Inner BoolNode must be wrapped in parens to preserve precedence."""
         inner = m.BoolNode("OR", [m.Term("LLM"), m.Term("GPT")])
         outer = m.BoolNode("AND", [inner, m.Term("agent")])
         result = m.build_keyword_qualifier(outer)
-        assert '("LLM" OR "GPT")' in result
+        assert '("LLM" in:name,description OR "GPT" in:name,description)' in result
         assert "AND" in result
-        assert '"agent"' in result
+        assert '"agent" in:name,description' in result
 
     def test_negated_term_inside_bool_node(self):
         node = m.BoolNode("AND", [m.Term("LLM"), m.Term("benchmark", negated=True)])
         result = m.build_keyword_qualifier(node)
-        assert '"LLM"' in result
-        assert 'NOT "benchmark"' in result
+        assert '"LLM" in:name,description' in result
+        assert 'NOT "benchmark" in:name,description' in result
 
-    def test_in_scope_appears_exactly_once_for_nested_ast(self):
-        """in: must not leak into inner group serialisation."""
+    def test_in_scope_appears_per_leaf_for_nested_ast(self):
+        """Each leaf term carries its own in: scope."""
         inner = m.BoolNode("OR", [m.Term("LLM"), m.Term("GPT")])
         outer = m.BoolNode("AND", [inner, m.Term("agent")])
         result = m.build_keyword_qualifier(outer, search_in="name,description")
-        assert result.count("in:name,description") == 1
+        # 3 leaves → 3 scopes
+        assert result.count("in:name,description") == 3
 
     def test_full_expression_round_trip(self):
         """parse → build round-trip for '(LLM OR GPT) AND agent AND NOT benchmark'."""
         ast = m.parse_boolean_query("(LLM OR GPT) AND agent AND NOT benchmark")
         result = m.build_keyword_qualifier(ast, search_in="name,description")
-        assert '("LLM" OR "GPT")' in result
-        assert 'AND "agent"' in result
-        assert 'NOT "benchmark"' in result
-        assert result.count("in:name,description") == 1
+        assert '("LLM" in:name,description OR "GPT" in:name,description)' in result
+        assert 'AND "agent" in:name,description' in result
+        assert 'NOT "benchmark" in:name,description' in result
+        # 4 leaf terms (LLM, GPT, agent, benchmark) → 4 scopes
+        assert result.count("in:name,description") == 4
 
     def test_invalid_search_in_raises_for_ast_input(self):
         node = m.Term("LLM")

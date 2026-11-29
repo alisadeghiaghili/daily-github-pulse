@@ -1,4 +1,5 @@
 # ─── Core (always required) ───────────────────────────────────────────────────
+# Install with:  pip install -e ".[rich,wildcard]"  (see pyproject.toml extras)
 requests>=2.31.0
 python-dotenv>=1.0.0
 
@@ -9,8 +10,8 @@ rich>=13.7.0
 
 # ─── Wildcard expansion (optional) ───────────────────────────────────────────
 # Required only when using the --wildcard flag.
-# Auto-downloaded on first --wildcard run; no action needed beforehand.
-# nltk>=3.8
+# Auto-downloads the NLTK words corpus on first --wildcard run.
+nltk>=3.8
 
 # ─── AI filter — OpenAI-compatible backends (optional) ───────────────────────
 # Required for --ai-filter with OpenAI, Ollama, Groq, etc.
@@ -32,5 +33,7 @@ rich>=13.7.0
 #   BITBUCKET_APP_PASSWORD=xxx  (Bitbucket - app password)
 
 # ─── Development / testing ────────────────────────────────────────────────────
+# pip install -e ".[dev]"  installs: pytest, pytest-cov, ruff
 # pytest>=8.0.0
 # pytest-cov>=5.0.0
+# ruff>=0.4.0

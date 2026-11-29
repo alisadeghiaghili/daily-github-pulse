@@ -96,7 +96,7 @@ class GitLabClient(ForgeClient):
             "order_by": "last_activity_at",
             "sort": "desc",
             "per_page": min(q.top_n * 2, 100),
-            "updated_after": f"{since_date}T00:00:00Z",
+            "last_activity_after": f"{since_date}T00:00:00Z",
         }
         if search_query:
             params["search"] = search_query
@@ -109,7 +109,10 @@ class GitLabClient(ForgeClient):
             projects = get_json(session, f"{self.base_url}/projects", params=params)
         except RateLimitError:
             raise
-        except Exception:
+        except Exception as exc:
+            import sys as _sys
+
+            print(f"  ⚠  GitLab search failed: {exc}", file=_sys.stderr)
             return {}
         finally:
             session.close()

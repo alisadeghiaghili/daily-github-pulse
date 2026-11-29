@@ -159,7 +159,10 @@ def star_delta(repo: Any, snapshots: dict) -> int | None:
     prev = snapshots.get(name)
     if prev is None:
         return None
-    return stars - prev["stars"]
+    prev_stars = prev.get("stars")
+    if prev_stars is None:
+        return None
+    return stars - prev_stars
 
 
 def elapsed_days(snapshots: dict, full_name: str) -> float | None:

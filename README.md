@@ -215,7 +215,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-**بیش از ۲۲۰ تست**، بدون نیاز به اینترنت (API کاملاً mock شده).
+**بیش از ۲۵۰ تست**، بدون نیاز به اینترنت (API کاملاً mock شده).
 
 | فایل تست | پوشش |
 |---|---|
@@ -223,6 +223,7 @@ pytest tests/ -v
 | `tests/test_rich_display.py` | همه توابع `rich_display.py`، rich و fallback paths |
 | `tests/test_github.py` / `test_gitlab.py` / `test_gitea.py` / `test_bitbucket.py` | کلاینت‌های forge |
 | `tests/test_stage0_stability.py` | entry point، velocity چندفورجی، AI filter adapter |
+| `tests/test_stage2_api.py` | SearchQuery، HTTP rate-limit، snapshot prune، token deprecation |
 
 ---
 

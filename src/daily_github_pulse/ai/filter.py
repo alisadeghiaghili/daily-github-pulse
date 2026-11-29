@@ -95,6 +95,7 @@ def fetch_readme_snippet(
     full_name: str,
     max_chars: int = 800,
     token: str | None = None,
+    forge: str | None = None,
 ) -> str:
     """
     Fetch the first ``max_chars`` characters of a repo's README.
@@ -103,10 +104,22 @@ def fetch_readme_snippet(
         full_name: Repository full name, e.g. ``"owner/repo"``.
         max_chars: Maximum characters to return.
         token: Optional GitHub token; falls back to ``GITHUB_TOKEN``.
+        forge:  Optional forge identifier.  When set and not ``"github"``
+                the corresponding forge client's ``fetch_readme()`` is
+                used instead of the hardcoded GitHub endpoint.
 
     Returns:
         README snippet, or ``""`` if unavailable.
     """
+    if forge and forge != "github":
+        try:
+            from daily_github_pulse.forges import get_forge
+
+            client = get_forge(forge)
+            return client.fetch_readme(full_name, max_chars=max_chars)
+        except Exception:
+            return ""
+
     import os as _os
 
     headers = {"Accept": "application/vnd.github.raw+json"}
@@ -204,7 +217,21 @@ def is_repo_relevant(
     """
     full_name, description_raw = repo_identity(repo)
     description = description_raw.strip()
-    readme = fetch_readme_snippet(full_name)
+    # Determine forge for README dispatch (ForgeRepo has .forge; dict may have 'html_url')
+    forge = None
+    from daily_github_pulse.forges.base import ForgeRepo as _FR
+
+    if isinstance(repo, _FR):
+        forge = repo.forge
+    elif isinstance(repo, dict):
+        html_url = repo.get("html_url", "")
+        if "gitlab" in html_url:
+            forge = "gitlab"
+        elif "gitea" in html_url or "codeberg" in html_url:
+            forge = "gitea"
+        elif "bitbucket" in html_url:
+            forge = "bitbucket"
+    readme = fetch_readme_snippet(full_name, forge=forge)
 
     user_message = (
         f"User intent: {query}\n\n"

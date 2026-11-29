@@ -39,11 +39,16 @@ class BitbucketClient(ForgeClient):
 
         Args:
             token:       Bitbucket app password (used as basic auth).
+                         Honoured as an override for ``app_password``.
             username:    Bitbucket username (for basic auth).
             app_password: Bitbucket app password (for basic auth).
         """
         self.username = username or os.getenv("BITBUCKET_USER")
-        self.app_password = app_password or os.getenv("BITBUCKET_APP_PASSWORD")
+        self.app_password = (
+            token
+            or app_password
+            or os.getenv("BITBUCKET_APP_PASSWORD")
+        )
 
     def _get_auth(self) -> tuple[str, str] | None:
         """Return (username, app_password) for basic auth, or None."""
@@ -110,7 +115,10 @@ class BitbucketClient(ForgeClient):
             repos_data = data.get("values", []) if isinstance(data, dict) else []
         except RateLimitError:
             raise
-        except Exception:
+        except Exception as exc:
+            import sys as _sys
+
+            print(f"  ⚠  Bitbucket search failed: {exc}", file=_sys.stderr)
             return {}
         finally:
             session.close()

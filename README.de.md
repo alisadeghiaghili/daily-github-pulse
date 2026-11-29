@@ -14,10 +14,10 @@
 `daily-github-pulse` macht Trending-Entdeckung zu einem einzigen Befehl:
 
 ```bash
-python daily_github_pulse.py                           # GitHub (Standard)
-python daily_github_pulse.py --forge gitlab            # GitLab
-python daily_github_pulse.py --forge gitea --gitea-url https://codeberg.org
-python daily_github_pulse.py --forge github,gitlab     # Beide zusammengeführt
+daily-github-pulse                                    # GitHub (Standard)
+daily-github-pulse --forge gitlab                     # GitLab
+daily-github-pulse --forge gitea --gitea-url https://codeberg.org
+daily-github-pulse --forge github,gitlab              # Beide zusammengeführt
 ```
 
 Das Ergebnis: Repositories, die **heute** die meisten Sterne gesammelt haben, zusammen mit der echten täglichen Wachstumsrate — nicht nur die Gesamtanzahl.
@@ -249,7 +249,7 @@ Token erstellen → [github.com/settings/tokens](https://github.com/settings/tok
 | KI | `--ai-filter` | LLM-Relevanzfilter aktivieren |
 | KI | `--ai-filter-query "QUERY"` | Absicht in natürlicher Sprache |
 | KI | `--ai-filter-fallback` | `fail` oder `passthrough` |
-| Auth | `--token TOKEN` | GitHub-Token (überschreibt `.env`) |
+| Auth | `--token TOKEN` | **Veraltet** — im `--help` ausgeblendet. `GITHUB_TOKEN` als Umgebungsvariable bevorzugen (Leck-Risiko in Prozesslisten) |
 
 </details>
 

@@ -13,14 +13,34 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **HTTP helpers** (`core/http.py`): session factory, JSON access, `RateLimitError` / `HttpError`
 - **Snapshot pruning**: `prune_snapshots()` with age and entry-count caps; `save_snapshots(..., prune=True)`
 - Forge clients accept optional `query=` (preferred) while legacy kwargs still work
+- **Per-term `in:` scope** in `build_keyword_qualifier()` — each keyword now carries its own field restriction (GitHub binds `in:` to the immediately-preceding term)
+- **Wildcard-safe quoting** — terms containing parentheses (e.g. NLTK expansions) are no longer double-quoted into literal phrases
 
 ### Changed
-- CLI token flags (`--token`, `--gitlab-token`, `--gitea-token`) emit `DeprecationWarning` and prefer env vars (process-listing leak risk)
+- CLI token flags (`--token`, `--gitlab-token`, `--gitea-token`) are now **hidden from `--help`** (`argparse.SUPPRESS`) and emit a stderr `WARNING:` line in addition to `DeprecationWarning`
 - CLI persists snapshots with prune enabled after successful runs
 - Forge clients use a shared session + timeout via `get_json()`
+- `SearchQuery.since_date` now uses UTC (was local `date.today()`)
+- `PERIOD_DAYS` is frozen via `MappingProxyType`
+- `star_delta()` tolerates snapshot entries missing the `"stars"` key (returns `None` instead of `KeyError`)
+- `_print_repo_plain()` (no-Rich fallback) handles `ForgeRepo` objects in addition to dicts
+- `fetch_readme_snippet()` dispatches to the correct forge client's `fetch_readme()` when the repo is non-GitHub (previously GitHub-only)
+- Bitbucket `BitbucketClient.__init__` now honours the `token` parameter as an app-password override
+- GitLab `search_repos` uses `last_activity_after` (was `updated_after`, which GitLab ignores)
+- GitLab / Gitea / Bitbucket search failures now log a stderr warning before returning `{}` (previously silent)
 
 ### Security
 - Tokens should live in `.env` / environment, not argv
+- Deprecated token flags hidden from `--help` output
+
+### Fixed
+- **B1**: `--wildcard` now produces working boolean OR queries (was literal-phrase search)
+- **B2**: multi-keyword `--keywords` / `--bool-query` now scope every term with `in:` (was last-term-only)
+- **B5**: `BitbucketClient(token=…)` no longer silently discards the token
+- **B6**: GitLab date filter actually works (`last_activity_after`)
+- **B7**: non-GitHub forge errors are no longer silently swallowed
+- **B11**: no-Rich fallback no longer crashes on `ForgeRepo`
+- **B12**: AI filter README snippets now work for GitLab/Gitea/Bitbucket repos
 
 ---
 
@@ -28,7 +48,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 - **Package layout** under `src/daily_github_pulse/` with `core/`, `forges/`, `ai/`, and `display/`
-- **`pyproject.toml`** — installable package, console script `daily-github-pulse`, optional extras (`rich`, `ai`, `dev`)
+- **`pyproject.toml`** — installable package, console script `daily-github-pulse`, optional extras (`rich`, `ai`, `wildcard`, `dev`)
 - **`python -m daily_github_pulse`** as the supported module entry point
 - Core modules: `boolean`, `velocity`, `export`, `periods`
 
@@ -41,6 +61,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Removed
 - Root `daily_github_pulse.py` script (shadowed the package); use `python -m daily_github_pulse` or the console script
+- CI coverage of root shims (`github_repo_of_the_day`, `rich_display`, `forges`) reduced to `daily_github_pulse` only
 
 ---
 
@@ -62,37 +83,30 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 - **Multi-forge support** — browse trending repos and developers across GitHub, GitLab, Gitea/Codeberg, and Bitbucket
-- **`forges/` package** — forge abstraction layer with `ForgeClient` ABC and per-forge implementations:
-  - `forges/base.py` — `ForgeClient` ABC + `ForgeRepo`/`ForgeUser` dataclasses
-  - `forges/github.py` — GitHub REST API v3 client
-  - `forges/gitlab.py` — GitLab REST API v4 client
-  - `forges/gitea.py` — Gitea/Codeberg REST API v1 client
-  - `forges/bitbucket.py` — Bitbucket REST API v2.0 client
+- **`forges/` package** — forge abstraction layer with `ForgeClient` ABC and per-forge implementations
 - **`--forge` CLI flag** — specify forge(s) to search, comma-separated for multi-forge
 - **`--gitea-url` CLI flag** — custom Gitea instance URL (e.g. Codeberg)
 - **`--gitlab-token` / `--gitea-token` CLI flags** — per-forge auth tokens
 - **Multi-forge parallel search** — searches multiple forges concurrently via `ThreadPoolExecutor`
 - **Merged & ranked output** — multi-forge results sorted by stars with visible forge labels
 - **Forge column in exports** — JSON/CSV exports now include a `forge` field
-- **Forge labels in Rich tables** — color-coded forge badges (GitHub=white, GitLab=red, Gitea=green, Bitbucket=blue)
+- **Forge labels in Rich tables** — color-coded forge badges
 - **`daily_github_pulse.py`** — new main entry point for multi-forge support
-- **Forge-specific tests** — 37 new tests across `test_github.py`, `test_gitlab.py`, `test_gitea.py`, `test_bitbucket.py`
+- **Forge-specific tests** — 37 new tests
 
 ### Changed
-- `github_repo_of_the_day.py` — now serves as backward-compat alias, version bumped to 3.0.0
-- `rich_display.py` — `print_repo_table()` and `print_developer_table()` now support ForgeRepo/ForgeUser objects with forge labels
-- `requirements.txt` — updated with multi-forge documentation and `pytest-cov` in dev section
-- `CONTRIBUTING.md` — updated project structure to reflect forge architecture
+- `github_repo_of_the_day.py` — now serves as backward-compat alias
+- `--ai-filter` shape changed from `--ai-filter QUERY` to `--ai-filter` + `--ai-filter-query` (breaking for inline-query scripts)
+- `--keyword` help text reclassified as "legacy"
+
+### Removed (breaking)
+- Short CLI aliases `-t` (token), `-k` (keyword), `-s` (search-in) — long forms only
+- `--devs` alternative name for `--developers`
+- Session header block (version, auth status, velocity status, wildcard status) from `find_repo_of_the_day()`
 
 ### Fixed
 - Added `UnicodeDecodeError` handling in `fetch_readme_snippet()` for non-text READMEs
-- Fixed `_capture_console()` in tests to use `rd.console` instead of `rd._console`
-- Removed unused `_mock_user_response()` test helper
-- Added type hints: `_build_arg_parser()` return type, `BoolNode.children` type
 - Wired up `make_ai_filter_progress()` in AI filter path
-
-### Removed
-- Removed unused `_mock_user_response()` from test suite
 
 ---
 
@@ -101,24 +115,30 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ### Added
 - **`rich_display.py`** — full Rich-powered terminal renderer as an optional drop-in:
   - `print_header(since_days, mode)` — styled Panel header with cyan border
-  - `print_repo_table(repos_by_category, snapshots)` — rounded table with columns: rank, repo (clickable link), stars, Δ stars (green/red), forks, language (colour-coded per language), description
+  - `print_repo_table(repos_by_category, snapshots)` — rounded table with columns
   - `print_developer_table(developers)` — rounded table with followers, repos, company, location, bio
   - `make_ai_filter_progress()` — Rich Progress bar for AI filtering stage
-  - `format_velocity_markup(delta, velocity)` — Rich markup helper for delta / velocity cells
-  - Language → colour mapping for 20+ languages (Python → yellow, Rust → red, Go → cyan, …)
-  - Graceful no-op fallback when `rich` is not installed — plain-text output unchanged
-- **`tests/test_rich_display.py`** — 40 new tests covering all public functions in `rich_display.py`:
-  - `RICH_AVAILABLE` flag detection
-  - `format_velocity_markup` — None (first run), positive, negative, zero, with/without velocity
-  - `print_header` — rich and fallback paths, stdout vs stderr routing
-  - `print_repo_table` — table rendered, clickable links, colour badges, delta colours, empty category
-  - `print_developer_table` — all columns, missing fields fallback, clickable login links
-  - `make_ai_filter_progress` — returns Progress instance vs None
+  - `format_velocity_markup(delta, velocity)` — Rich markup helper
+  - Language → colour mapping for 20+ languages
+  - Graceful no-op fallback when `rich` is not installed
+- **`tests/test_rich_display.py`** — 40 new tests
 
 ### Changed
-- `requirements.txt` — `rich>=13.7.0` promoted to a **recommended** (soft) dependency with clear inline comments for every optional group
-- `README.md` / `README.en.md` / `README.de.md` — updated Quick Start, features table, and test count (now 176 tests)
-- Version bumped to `2.3.0`
+- `requirements.txt` — `rich>=13.7.0` promoted to a **recommended** (soft) dependency
+- READMEs updated with Quick Start, features table, and test count
+
+---
+
+## [2.2.0] — 2026-06-08
+
+### Added
+- **AI relevance filter** (`--ai-filter`) — LLM-based filtering of search results:
+  - OpenAI-compatible backend (default) or Anthropic/Claude
+  - `--ai-filter-query` natural-language intent
+  - `--ai-filter-fallback` `fail` / `passthrough`
+  - README snippet fetched per repo for LLM context
+  - `AIFilterConfig`, `is_repo_relevant()`, `apply_ai_filter()`, `fetch_readme_snippet()`
+  - Anthropic client timeout configured (security)
 
 ---
 
@@ -129,16 +149,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   - `?` matches exactly one character — `analy?e` → `analyse OR analyze`
   - `*` matches zero or more characters — `optimiz*` → `optimize OR optimized OR optimizing …`
   - Expansion is done client-side against the NLTK English words corpus
-  - Corpus is auto-downloaded on first `--wildcard` run (`nltk` optional dependency)
-  - Graceful fallback: if `nltk` is not installed, term is passed through unchanged — no crash
+  - Corpus is auto-downloaded on first `--wildcard` run
+  - Graceful fallback: if `nltk` is not installed, term is passed through unchanged
   - Max 20 variants per wildcard pattern to prevent query explosion
 - New public functions: `expand_wildcards()`, `apply_wildcards_to_keywords()`, `_load_wordlist()`
 - Header now prints `Wildcard : enabled` when `--wildcard` is active
-- `requirements.txt` documents `nltk` as optional dependency
 
 ### Changed
 - `find_repo_of_the_day()` accepts new `wildcard: bool = False` parameter
-- Version bumped to `2.0.0`
 
 ---
 
@@ -152,9 +170,6 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `build_keyword_qualifier()` extended to accept `Term` / `BoolNode` directly (AST path)
 - `--keyword-not` flag: exclude terms via `NOT "term"` clauses
 
-### Changed
-- Version bumped to `1.9.0`
-
 ---
 
 ## [1.8.0] — 2026-06-01
@@ -165,8 +180,34 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `_validate_search_in()` validates `--search-in` tokens up-front
 - Mutual-exclusion guard: `--keyword` vs `--keywords` vs `--bool-query`
 
-### Changed
-- Version bumped to `1.8.0`
+---
+
+## [1.6.0] — 2026-06-01
+
+### Added
+- **Trending developers mode** (`--developers`) via PR #1:
+  - Two-query strategy: recently-created active devs + `followers:>100`
+  - Per-user `/users/{login}` enrichment loop with graceful fallback
+  - `search_trending_developers()`, `format_developer()`, `build_dev_export_row()`
+  - Developer CSV/JSON export with `DEV_EXPORT_FIELDS`
+
+---
+
+## [1.4.0] — 2026-06-01
+
+### Added
+- `--period` / `-p` named look-back shortcuts: `day` (1), `week` (7), `month` (30)
+- `resolve_period()` helper — `--period` takes precedence over `--days`
+
+---
+
+## [1.3.0] — 2026-06-01
+
+### Added
+- `--output` / `-o` export formats: `text` (default), `json`, `csv`
+- `--output-file` / `-f` to write exports to disk
+- `export_json()`, `export_csv()`, `write_output()` helpers
+- `EXPORT_FIELDS` / `DEV_EXPORT_FIELDS` column definitions
 
 ---
 
@@ -180,9 +221,6 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - `--no-snapshot` flag to skip snapshot I/O for a single run
 - `--clear-snapshots` flag to delete stored snapshot file
 
-### Changed
-- Version bumped to `1.2.0`
-
 ---
 
 ## [1.1.0] — 2026-06-01
@@ -193,9 +231,6 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Search mode switches to higher star thresholds (`>50` new, `>500` active)
 - Deduplication across category buckets via `seen_ids` set
 
-### Changed
-- Version bumped to `1.1.0`
-
 ---
 
 ## [1.0.0] — 2026-06-01
@@ -205,12 +240,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Browse mode: **New Today** (created today, >10 stars) and **Active Giants** (pushed today, >1000 stars)
 - `--language` / `-l` language filter
 - `--days` / `-d` look-back window (default: 1)
-- `--period` shortcut: `day`, `week`, `month`
 - `--top` / `-n` result count per category
-- `--output` formats: `text` (default), `json`, `csv`
-- `--output-file` to write exports to disk
-- `--token` CLI override for GitHub PAT
+- `--token` / `-t` CLI override for GitHub PAT
 - `.env` support via `python-dotenv`
-- Snapshot-based star delta tracking (`~/.daily-github-pulse/snapshots.json`)
-- Trending developers mode (`--developers`)
 - Full docstrings, type hints, and `--version` flag

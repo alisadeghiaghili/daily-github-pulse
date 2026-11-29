@@ -175,21 +175,40 @@ class TestSnapshotPrune:
 
 class TestCliTokenDeprecation:
     def test_token_flag_warns_and_sets_env(self, monkeypatch):
+        """Invoke the real cli.main() deprecation path (no network)."""
+        import sys
+        from unittest.mock import patch
         from daily_github_pulse import cli
+        from daily_github_pulse.forges.base import ForgeRepo
 
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # simulate the deprecation path used in main()
-            token = "ghp_secret"
-            if token:
-                warnings.warn(
-                    "--token is deprecated; set GITHUB_TOKEN in the environment",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                monkeypatch.setenv("GITHUB_TOKEN", token)
-        assert any(issubclass(w.category, DeprecationWarning) for w in caught)
+        monkeypatch.setattr(
+            sys, "argv", ["prog", "--token", "ghp_secret", "--forge", "github"]
+        )
+
+        fake_repo = ForgeRepo(
+            forge="github", id="1", full_name="a/b", stars=1, forks=0,
+            language=None, description=None,
+            created_at="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+            url="https://github.com/a/b",
+        )
+
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_client = mock_gf.return_value
+            mock_client.search_repos.return_value = {"New Today": [fake_repo]}
+            with patch.object(cli, "load_snapshots", return_value={}):
+                with patch.object(cli, "save_snapshots"):
+                    import warnings as _w
+                    with _w.catch_warnings(record=True) as caught:
+                        _w.simplefilter("always")
+                        cli.main()
+
+        assert any(
+            issubclass(w.category, DeprecationWarning)
+            and "GITHUB_TOKEN" in str(w.message)
+            for w in caught
+        )
         assert cli.os.environ.get("GITHUB_TOKEN") == "ghp_secret"
 
 
@@ -203,6 +222,11 @@ class TestGitHubClientSearchQuery:
             q = SearchQuery(language="python", top_n=3)
             client.search_repos(query=q)
         assert mock_get.called
+        # Verify the language filter and top_n reached the request params
+        call_kwargs = mock_get.call_args.kwargs
+        params = call_kwargs.get("params", {})
+        assert "language:python" in params.get("q", "")
+        assert params.get("per_page") == 3
 
     def test_legacy_kwargs_still_work(self):
         from daily_github_pulse.forges.github import GitHubClient
@@ -212,3 +236,7 @@ class TestGitHubClientSearchQuery:
             mock_get.return_value = {"items": []}
             client.search_repos(language="go", top_n=2)
         assert mock_get.called
+        call_kwargs = mock_get.call_args.kwargs
+        params = call_kwargs.get("params", {})
+        assert "language:go" in params.get("q", "")
+        assert params.get("per_page") == 2

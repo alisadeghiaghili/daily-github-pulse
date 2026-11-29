@@ -195,21 +195,6 @@ def _validate_search_in(search_in: str) -> None:
         )
 
 
-def _serialise_node(node: Union[Term, BoolNode]) -> str:
-    """Serialise a Term or BoolNode to a Search query fragment."""
-    if isinstance(node, Term):
-        quoted = f'"{node.value}"'
-        return f"NOT {quoted}" if node.negated else quoted
-
-    parts = []
-    for child in node.children:
-        if isinstance(child, BoolNode):
-            parts.append(f"({_serialise_node(child)})")
-        else:
-            parts.append(_serialise_node(child))
-    return f" {node.op} ".join(parts)
-
-
 def build_keyword_qualifier(
     keywords: Union[list[str], Term, BoolNode],
     keyword_op: str = "AND",
@@ -236,10 +221,17 @@ def build_keyword_qualifier(
         '"LLM" in:name,description'
     """
     _validate_search_in(search_in)
+    scope = f" in:{search_in}"
 
     if isinstance(keywords, (Term, BoolNode)):
-        body = _serialise_node(keywords)
-        return f"{body} in:{search_in}"
+        if isinstance(keywords, BoolNode):
+            # GitHub's ``in:`` qualifier binds to the immediately-
+            # preceding term, so we repeat it after every leaf to keep
+            # the whole expression scoped.
+            parts = [_scoped_ast_fragment(child, scope) for child in keywords.children]
+            return f" {keywords.op} ".join(parts)
+        # Single Term
+        return _scoped_ast_fragment(keywords, scope)
 
     if keyword_not is None:
         keyword_not = []
@@ -255,8 +247,19 @@ def build_keyword_qualifier(
     if not clean:
         return ""
 
-    joined = f" {op} ".join(f'"{kw}"' for kw in clean)
-    result = f"{joined} in:{search_in}"
+    # Each term gets its own ``in:`` scope so that GitHub applies the
+    # field restriction to every operand, not just the last one.
+    # Wildcard-expanded terms (containing top-level parentheses or
+    # spaces) are emitted without the extra double-quote wrap so that
+    # their internal OR/AND operators are parsed as boolean logic
+    # rather than matched as a literal phrase.
+    scoped_terms = []
+    for kw in clean:
+        if _needs_grouping(kw):
+            scoped_terms.append(f"{kw}{scope}")
+        else:
+            scoped_terms.append(f'"{kw}"{scope}')
+    result = f" {op} ".join(scoped_terms)
 
     for term in keyword_not:
         t = term.strip()
@@ -264,6 +267,30 @@ def build_keyword_qualifier(
             result += f' NOT "{t}"'
 
     return result
+
+
+def _needs_grouping(term: str) -> bool:
+    """Return True when *term* is a pre-grouped boolean sub-expression.
+
+    Wildcard expansions like ``(analyse OR analyze)`` contain top-level
+    parentheses and must NOT be wrapped in an additional pair of
+    double-quotes (which would turn them into a literal-phrase search).
+    Ordinary multi-word phrases such as ``LLM agent`` have no
+    parentheses and ARE quoted as exact phrases.
+    """
+    return "(" in term and ")" in term
+
+
+def _scoped_ast_fragment(node: Union[Term, BoolNode], scope: str) -> str:
+    """Serialise an AST child, appending *scope* to every leaf term."""
+    if isinstance(node, Term):
+        quoted = f'"{node.value}"'
+        negated = "NOT " if node.negated else ""
+        return f"{negated}{quoted}{scope}"
+    # BoolNode child: recurse into its children, then join.
+    parts = [_scoped_ast_fragment(child, scope) for child in node.children]
+    inner = f" {node.op} ".join(parts)
+    return f"({inner})"
 
 
 def _load_wordlist() -> set[str] | None:

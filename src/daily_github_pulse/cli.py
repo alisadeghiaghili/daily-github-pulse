@@ -347,22 +347,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--token",
         default=None,
         metavar="TOKEN",
-        help=(
-            "Deprecated. Prefer GITHUB_TOKEN in the environment "
-            "(avoids leaking tokens via process listings)."
-        ),
+        help=argparse.SUPPRESS,  # hidden from --help; see 4ad0a48
     )
     parser.add_argument(
         "--gitlab-token",
         default=None,
         metavar="TOKEN",
-        help="Deprecated. Prefer GITLAB_TOKEN in the environment.",
+        help=argparse.SUPPRESS,  # hidden from --help; see 4ad0a48
     )
     parser.add_argument(
         "--gitea-token",
         default=None,
         metavar="TOKEN",
-        help="Deprecated. Prefer GITEA_TOKEN in the environment.",
+        help=argparse.SUPPRESS,  # hidden from --help; see 4ad0a48
     )
     parser.add_argument(
         "-o",
@@ -419,6 +416,11 @@ def main() -> None:
         parser.error("--forge requires at least one forge name.")
 
     if args.token and "github" in forge_names:
+        print(
+            "WARNING: --token is deprecated and may leak via process listings; "
+            "set GITHUB_TOKEN in the environment instead",
+            file=sys.stderr,
+        )
         warnings.warn(
             "--token is deprecated and may leak via process listings; "
             "set GITHUB_TOKEN in the environment instead",
@@ -427,6 +429,10 @@ def main() -> None:
         )
         os.environ["GITHUB_TOKEN"] = args.token
     if args.gitlab_token:
+        print(
+            "WARNING: --gitlab-token is deprecated; set GITLAB_TOKEN in the environment",
+            file=sys.stderr,
+        )
         warnings.warn(
             "--gitlab-token is deprecated; set GITLAB_TOKEN in the environment",
             DeprecationWarning,
@@ -434,6 +440,10 @@ def main() -> None:
         )
         os.environ["GITLAB_TOKEN"] = args.gitlab_token
     if args.gitea_token:
+        print(
+            "WARNING: --gitea-token is deprecated; set GITEA_TOKEN in the environment",
+            file=sys.stderr,
+        )
         warnings.warn(
             "--gitea-token is deprecated; set GITEA_TOKEN in the environment",
             DeprecationWarning,
@@ -488,7 +498,7 @@ def main() -> None:
         return
 
     if RICH_AVAILABLE and print_header:
-        print_header(since_days, mode="repos")
+        print_header(since_days, mode="repos", wildcard=args.wildcard)
     else:
         print(
             f"\n🔍  Trending Repositories  "

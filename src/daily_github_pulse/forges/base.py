@@ -87,12 +87,6 @@ class ForgeUser:
     """HTML URL (clickable)."""
 
 
-# Type alias for AST nodes (from github_repo_of_the_day.py)
-# We import these at runtime to avoid circular imports
-Term = None  # placeholder, resolved at runtime
-BoolNode = None  # placeholder, resolved at runtime
-
-
 def resolve_search_query(
     query: object | None = None,
     **legacy_kwargs,
