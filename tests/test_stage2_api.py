@@ -8,7 +8,6 @@ All network calls are mocked.
 from __future__ import annotations
 
 import sys
-import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -60,8 +59,7 @@ class TestSearchQuery:
 
     def test_since_date_is_iso(self):
         q = SearchQuery(since_days=3)
-        expected = (datetime.now(timezone.utc).date() - timedelta(days=3)).isoformat()
-        # local date.today() used in forges; just assert format
+        # UTC date.today() used in forges; just assert format
         assert len(q.since_date) == 10
         assert q.since_date.count("-") == 2
 
@@ -210,6 +208,34 @@ class TestCliTokenDeprecation:
             for w in caught
         )
         assert cli.os.environ.get("GITHUB_TOKEN") == "ghp_secret"
+
+
+class TestCliMutualExclusion:
+    """CLI must reject mutually-exclusive keyword modes with a clean
+    argparse error (exit code 2), not a ValueError traceback."""
+
+    def _run_main(self, monkeypatch, argv):
+        import sys
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(sys, "argv", ["prog"] + argv)
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        return exc_info.value.code
+
+    def test_keyword_plus_keywords_exits_2(self, monkeypatch):
+        assert self._run_main(monkeypatch, ["--keyword", "a", "--keywords", "b"]) == 2
+
+    def test_keyword_plus_bool_query_exits_2(self, monkeypatch):
+        assert (
+            self._run_main(monkeypatch, ["--keyword", "a", "--bool-query", "b AND c"])
+            == 2
+        )
+
+    def test_keywords_plus_bool_query_exits_2(self, monkeypatch):
+        assert (
+            self._run_main(monkeypatch, ["--keywords", "a", "--bool-query", "b"]) == 2
+        )
 
 
 class TestGitHubClientSearchQuery:

@@ -8,7 +8,6 @@ Implements the ForgeClient interface for Bitbucket REST API v2.0.
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta, timezone
 
 import requests
 

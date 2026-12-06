@@ -18,15 +18,12 @@ except ImportError:
 from daily_github_pulse import VERSION
 from daily_github_pulse.ai.filter import apply_ai_filter, load_ai_filter_config
 from daily_github_pulse.core.boolean import (
-    BoolNode,
-    Term,
     apply_wildcards_to_keywords,
     parse_boolean_query,
 )
 from daily_github_pulse.core.export import (
     DEV_EXPORT_FIELDS,
     EXPORT_FIELDS,
-    build_dev_export_row,
     build_export_row,
     build_forge_dev_export_row,
     build_forge_export_row,
@@ -37,10 +34,8 @@ from daily_github_pulse.core.export import (
 from daily_github_pulse.core.periods import PERIOD_DAYS, resolve_period
 from daily_github_pulse.core.velocity import (
     SNAPSHOT_FILE,
-    daily_velocity,
     load_snapshots,
     save_snapshots,
-    star_delta,
 )
 
 try:
@@ -56,65 +51,23 @@ except ImportError:
     print_repo_table = None
     print_developer_table = None
 
+from daily_github_pulse.display.plain import (  # noqa: E402
+    format_forge_repo,
+    format_forge_user,
+    format_repo,
+    format_velocity,
+)
 
-def format_velocity(delta: int | None, velocity: float | None = None) -> str:
-    """Render star delta and daily velocity as a human-readable badge."""
-    if delta is None:
-        return "  Δ  — (first run — no velocity data yet)"
-    sign = "+" if delta > 0 else ""
-    if velocity is None:
-        return f"  Δ {sign}{delta:,} ⭐"
-    return f"  Δ {sign}{delta:,} ⭐ total  |  ~{velocity:,} ⭐/day"
-
-
-def format_forge_repo(repo, rank: int, snapshots: dict) -> str:
-    """Format a ForgeRepo for plain-text display."""
-    delta = star_delta(repo, snapshots)
-    velocity = daily_velocity(repo, snapshots)
-    forge_label = f"[{repo.forge.upper()}]"
-    desc = (repo.description or "No description")[:80]
-    return (
-        f"{'=' * 70}\n"
-        f"#{rank}  {forge_label} {repo.full_name}\n"
-        f"    Stars: {repo.stars:,}  "
-        f"Forks: {repo.forks:,}  "
-        f"Lang: {repo.language or 'N/A'}\n"
-        f"{format_velocity(delta, velocity)}\n"
-        f"    Created: {repo.created_at[:10]}  |  Updated: {repo.updated_at[:10]}\n"
-        f"    {desc}\n"
-        f"    {repo.url}\n"
-    )
-
-
-def format_forge_user(user, rank: int) -> str:
-    """Format a ForgeUser for plain-text display."""
-    forge_label = f"[{user.forge.upper()}]"
-    company = (user.company or "").strip().lstrip("@")
-    return (
-        f"#{rank}  {forge_label} {user.login}  ({user.name or user.login})\n"
-        f"    Followers: {user.followers:,}  "
-        f"Repos: {user.public_repos:,}  "
-        f"Company: {company or 'N/A'}  "
-        f"Location: {user.location or 'N/A'}\n"
-        f"    {user.url}\n"
-    )
-
-
-def format_repo(repo: dict, rank: int, snapshots: dict) -> str:
-    """Format a single legacy repo dict into a terminal block."""
-    delta = star_delta(repo, snapshots)
-    velocity = daily_velocity(repo, snapshots)
-    return (
-        f"{'=' * 70}\n"
-        f"#{rank}  {repo['full_name']}\n"
-        f"    Stars: {repo['stargazers_count']:,}  "
-        f"Forks: {repo['forks_count']:,}  "
-        f"Lang: {repo.get('language') or 'N/A'}\n"
-        f"{format_velocity(delta, velocity)}\n"
-        f"    Created: {repo['created_at'][:10]}  |  Updated: {repo['updated_at'][:10]}\n"
-        f"    {(repo.get('description') or 'No description')[:80]}\n"
-        f"    {repo['html_url']}\n"
-    )
+__all__ = [
+    "format_forge_repo",
+    "format_forge_user",
+    "format_repo",
+    "format_velocity",
+    "merge_forge_results",
+    "search_multi_forge",
+    "search_multi_forge_developers",
+    "main",
+]
 
 
 def search_multi_forge(
@@ -512,6 +465,21 @@ def main() -> None:
             bool_query_ast = parse_boolean_query(args.bool_query)
         except ValueError as exc:
             parser.error(str(exc))
+
+    # Mutual-exclusion guard — fail fast with a clean CLI error instead of
+    # a ValueError traceback from SearchQuery.validate() (or, in multi-forge
+    # mode, a swallowed "search failed" warning per forge).
+    active_modes = sum(
+        [
+            args.keyword is not None,
+            bool(args.keywords),
+            bool_query_ast is not None,
+        ]
+    )
+    if active_modes > 1:
+        parser.error(
+            "--keyword, --keywords, and --bool-query are mutually exclusive."
+        )
 
     effective_keywords = args.keywords
     if args.wildcard and effective_keywords:

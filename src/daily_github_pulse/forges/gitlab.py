@@ -8,7 +8,6 @@ Implements the ForgeClient interface for GitLab's REST API v4.
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta, timezone
 
 import requests
 

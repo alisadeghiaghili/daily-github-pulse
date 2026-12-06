@@ -9,8 +9,11 @@ platforms (GitHub, GitLab, Gitea, Bitbucket).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from typing import Union
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from daily_github_pulse.core.query import SearchQuery
 
 
 @dataclass(frozen=True, eq=True)

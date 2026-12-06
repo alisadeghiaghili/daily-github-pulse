@@ -9,8 +9,7 @@ into a ForgeClient subclass.
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta, timezone
-from typing import Union
+from datetime import date, timedelta
 
 import requests
 

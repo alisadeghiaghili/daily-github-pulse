@@ -9,7 +9,6 @@ Implements the ForgeClient interface for Gitea-compatible APIs
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta, timezone
 
 import requests
 

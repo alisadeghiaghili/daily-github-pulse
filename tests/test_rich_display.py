@@ -17,7 +17,6 @@ import io
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -428,3 +427,50 @@ class TestMakeAiFilterProgress:
         monkeypatch.setattr(rd_rich, "RICH_AVAILABLE", False)
         result = rd.make_ai_filter_progress()
         assert result is None
+
+
+# ─────────────────────────────────────────────
+# No-Rich fallback with ForgeRepo objects (B11)
+# ─────────────────────────────────────────────
+
+class TestNoRichForgeRepoFallback:
+    """B11 regression: the plain-text fallback must handle ForgeRepo
+    objects, not only legacy dicts."""
+
+    @pytest.fixture()
+    def forge_repo(self):
+        from daily_github_pulse.forges.base import ForgeRepo
+
+        return ForgeRepo(
+            forge="gitlab",
+            id="42",
+            full_name="group/project",
+            stars=777,
+            forks=33,
+            language="Rust",
+            description="A forge repo",
+            created_at="2025-06-01T00:00:00Z",
+            updated_at="2026-06-01T00:00:00Z",
+            url="https://gitlab.com/group/project",
+        )
+
+    def test_print_repo_table_forge_repo_does_not_raise(
+        self, monkeypatch, forge_repo, capsys
+    ):
+        from daily_github_pulse.display import rich as rd_rich
+
+        monkeypatch.setattr(rd_rich, "RICH_AVAILABLE", False)
+        rd_rich.print_repo_table({"Cat": [forge_repo]}, {})
+        out = capsys.readouterr().out
+        assert "group/project" in out
+        assert "777" in out
+        assert "Rust" in out
+
+    def test_print_repo_plain_handles_forge_repo(self, forge_repo, capsys):
+        from daily_github_pulse.display import rich as rd_rich
+
+        rd_rich._print_repo_plain(forge_repo, 1, {})
+        out = capsys.readouterr().out
+        assert "[GITEA]" not in out  # sanity: gitlab label not hardcoded
+        assert "group/project" in out
+        assert "https://gitlab.com/group/project" in out

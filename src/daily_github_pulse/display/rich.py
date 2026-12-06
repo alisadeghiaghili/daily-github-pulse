@@ -17,19 +17,15 @@ Requires: pip install rich
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 
 try:
     from rich import box
-    from rich.columns import Columns
     from rich.console import Console
     from rich.panel import Panel
     from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
     from rich.rule import Rule
-    from rich.style import Style
     from rich.table import Table
     from rich.text import Text
-    from rich import print as rprint
     RICH_AVAILABLE = True
 except ImportError:  # pragma: no cover
     RICH_AVAILABLE = False
@@ -141,7 +137,7 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
         auth = "Authenticated" if _os.getenv("GITHUB_TOKEN") else "Unauthenticated (60 req/hr limit)"
         print(f"  Auth     : {auth}")
         if wildcard:
-            print(f"  Wildcard : enabled")
+            print("  Wildcard : enabled")
         print()
         return
 
@@ -150,7 +146,7 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
         f"[dim]— last {day_str}[/dim]",
         f"[dim]v{VERSION}  ·  "
         + ("[green]Authenticated[/green]" if _os.getenv("GITHUB_TOKEN") else "[yellow]Unauthenticated (60 req/hr)[/yellow]")
-        + (f"  ·  [cyan]Wildcard enabled[/cyan]" if wildcard else ""),
+        + ("  ·  [cyan]Wildcard enabled[/cyan]" if wildcard else ""),
     ]
     console.print()
     console.print(

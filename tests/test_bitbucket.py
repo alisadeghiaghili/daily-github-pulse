@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from forges.bitbucket import BitbucketClient
-from forges.base import ForgeRepo, ForgeUser
+from forges.base import ForgeRepo
 
 
 @pytest.fixture()
@@ -50,6 +50,19 @@ class TestBitbucketClient:
         client = BitbucketClient()
         assert client.username == "env_user"
         assert client.app_password == "env_pass"
+
+    def test_token_param_overrides_app_password(self, monkeypatch):
+        """B5 regression: the ``token`` constructor arg is honoured as an
+        app-password override instead of being silently discarded."""
+        monkeypatch.setenv("BITBUCKET_APP_PASSWORD", "env_pass")
+        client = BitbucketClient(token="tok_secret", username="user")
+        assert client.app_password == "tok_secret"
+
+    def test_token_param_used_when_no_env(self, monkeypatch):
+        monkeypatch.delenv("BITBUCKET_APP_PASSWORD", raising=False)
+        client = BitbucketClient(token="tok_secret", username="user")
+        assert client.app_password == "tok_secret"
+        assert client._get_auth() == ("user", "tok_secret")
 
     def test_get_token_env_var(self, client):
         assert client.get_token_env_var() == "BITBUCKET_USER"
