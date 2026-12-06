@@ -50,6 +50,21 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+# Pin the rule set explicitly so local and CI behave identically
+# across ruff versions (ruff 0.17 changed its defaults vs 0.12,
+# which broke CI while local checks passed).
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+# mypy 2.x requires a 3.10+ target; 3.9 runtime compatibility is
+# enforced by the CI test matrix instead.
+python_version = "3.10"
+ignore_missing_imports = true
+
 [tool.coverage.run]
 source = [
     "daily_github_pulse",
