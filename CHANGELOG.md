@@ -39,8 +39,10 @@ landed **after** the v3.2.0 tag; v3.2.0 itself shipped without them.
 
 ### Repository hygiene
 - `v3.2.0` tag re-pointed at the mainline commit (was on an unreachable PR-branch tip)
+- `v3.0.1` and `v3.1.0` tags re-pointed at the mainline squash commits `57e881d` / `09aa293` (were on unreachable PR-branch tips with identical trees; round-3 finding)
 - `v1.9.0` tag re-pointed at `cd01c4c` (the `--bool-query` wiring commit; was mistakenly on the v1.8.0 test commit)
 - Tags added for v1.0.0–v3.0.0 (previously only v3.0.1+ existed)
+- All 15 tags verified reachable from `main`
 - 45 redundant `sentinel/*` / `security/*` / `jules/*` remote branches deleted (all four fix themes already merged into main)
 
 ### Documentation
