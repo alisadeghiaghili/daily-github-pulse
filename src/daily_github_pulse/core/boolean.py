@@ -293,6 +293,147 @@ def _scoped_ast_fragment(node: Union[Term, BoolNode], scope: str) -> str:
     return f"({inner})"
 
 
+# ──────────────────────────────────────────────
+# Client-side boolean matching
+# ──────────────────────────────────────────────
+# GitHub's Search API understands the full qualifier syntax natively, but
+# GitLab, Gitea and Bitbucket do not.  The functions below evaluate the
+# same keyword semantics locally so those forges can honour --keywords,
+# --keyword-not, and --bool-query instead of silently ignoring them.
+
+
+def evaluate_bool_node(node: Union[Term, BoolNode], text_lower: str) -> bool:
+    """
+    Evaluate a ``Term`` / ``BoolNode`` AST against a lower-cased haystack.
+
+    Terms match as case-insensitive substrings.  Negated terms invert the
+    match.  ``BoolNode`` children are combined with AND / OR.
+
+    Args:
+        node:       Parsed AST (from :func:`parse_boolean_query`).
+        text_lower: Pre-lower-cased text to match against.
+
+    Returns:
+        True when the text satisfies the expression.
+    """
+    if isinstance(node, Term):
+        found = node.value.lower() in text_lower
+        return (not found) if node.negated else found
+    results = [evaluate_bool_node(child, text_lower) for child in node.children]
+    if node.op == "AND":
+        return all(results)
+    return any(results)
+
+
+def _keyword_expression_matches(kw: str, text_lower: str) -> bool:
+    """Match one keyword-list entry against a lower-cased haystack.
+
+    Plain terms (including multi-word phrases) are substring-matched.
+    Wildcard-expanded groups like ``(analyse OR analyze)`` are parsed as
+    boolean sub-expressions; if parsing fails the term falls back to a
+    literal substring match.
+    """
+    if "(" in kw and ")" in kw:
+        try:
+            return evaluate_bool_node(parse_boolean_query(kw), text_lower)
+        except ValueError:
+            pass  # not a valid expression — fall through to substring match
+    return kw.lower() in text_lower
+
+
+def matches_query_list(
+    keywords: list[str],
+    keyword_op: str,
+    keyword_not: list[str] | None,
+    text_lower: str,
+) -> bool:
+    """
+    Evaluate the list-path keyword semantics against a haystack.
+
+    Positive terms are combined with ``keyword_op`` (AND / OR); each
+    ``keyword_not`` term then excludes the text when it matches.
+    """
+    op = keyword_op.strip().upper()
+    if op not in VALID_KEYWORD_OPS:
+        op = "AND"
+
+    positive = [kw.strip() for kw in keywords if kw and kw.strip()]
+    if positive:
+        results = [_keyword_expression_matches(kw, text_lower) for kw in positive]
+        matched = all(results) if op == "AND" else any(results)
+    else:
+        matched = True
+
+    if not matched:
+        return False
+
+    for term in keyword_not or []:
+        t = term.strip()
+        if t and _keyword_expression_matches(t, text_lower):
+            return False
+    return True
+
+
+def repo_matches_query(repo: object, q: object) -> bool:
+    """
+    Client-side boolean filter for forges without native qualifier support.
+
+    ``repo`` must expose ``full_name`` and ``description`` attributes
+    (i.e. a :class:`~daily_github_pulse.forges.base.ForgeRepo`).  ``q`` is
+    duck-typed as a ``SearchQuery`` (uses ``bool_query``, ``keywords``,
+    ``keyword``, ``keyword_op``, ``keyword_not``, ``search_in``).
+
+    ``search_in`` scoping note: only ``name`` and ``description`` exist in
+    forge search payloads.  A ``readme`` scope is unavailable client-side
+    and ignored; a ``readme``-only scope cannot be honoured and matches
+    everything (better a wide net than silently dropping all results).
+
+    Browse mode (no keyword constraints at all) matches everything.
+
+    Returns:
+        True when the repo should be kept.
+    """
+    fields = {
+        t.strip().lower()
+        for t in str(getattr(q, "search_in", "") or "name,description").split(",")
+        if t.strip()
+    }
+    parts: list[str] = []
+    if "name" in fields:
+        parts.append(str(getattr(repo, "full_name", "") or ""))
+    if "description" in fields:
+        parts.append(str(getattr(repo, "description", "") or ""))
+    if not parts:
+        # Scope not available client-side (e.g. readme-only) — keep repo.
+        return True
+    text = " ".join(parts).lower()
+
+    bool_query = getattr(q, "bool_query", None)
+    keywords = getattr(q, "keywords", None) or ()
+    keyword = getattr(q, "keyword", None)
+    keyword_not = getattr(q, "keyword_not", None) or ()
+
+    if bool_query is not None:
+        return evaluate_bool_node(bool_query, text)
+    if keywords:
+        return matches_query_list(
+            list(keywords),
+            str(getattr(q, "keyword_op", "AND") or "AND"),
+            list(keyword_not),
+            text,
+        )
+    if keyword is not None:
+        # Legacy single-keyword path mirrors the server-side qualifier:
+        # keyword_not is not applied (GitHub ignores it there too).
+        return str(keyword).lower() in text
+    if keyword_not:
+        # Only exclusions given — keep repos that match none of them.
+        return not any(
+            t.strip() and t.strip().lower() in text for t in keyword_not if t.strip()
+        )
+    return True
+
+
 def _load_wordlist() -> set[str] | None:
     """Load the NLTK words corpus as a lower-cased set, or None."""
     try:

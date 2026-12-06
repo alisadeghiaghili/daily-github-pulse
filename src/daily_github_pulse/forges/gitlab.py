@@ -8,9 +8,11 @@ Implements the ForgeClient interface for GitLab's REST API v4.
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import requests
 
+from daily_github_pulse.core.boolean import repo_matches_query
 from daily_github_pulse.core.http import RateLimitError, get_json, open_session
 from daily_github_pulse.core.query import SearchQuery
 
@@ -89,7 +91,12 @@ class GitLabClient(ForgeClient):
         elif q.keywords:
             search_terms.extend(q.keywords)
 
-        search_query = " ".join(search_terms) if search_terms else ""
+        # GitLab's ``search`` param is a plain-text match; wildcard-expanded
+        # groups like "(analyse OR analyze)" would be searched literally and
+        # match nothing.  Send only simple terms to narrow candidates — the
+        # client-side filter below enforces the exact boolean semantics.
+        simple_terms = [t for t in search_terms if not ("(" in t and ")" in t)]
+        search_query = " ".join(simple_terms) if simple_terms else ""
 
         params = {
             "order_by": "last_activity_at",
@@ -120,7 +127,7 @@ class GitLabClient(ForgeClient):
         new_repos = []
         active_repos = []
 
-        for p in projects[: q.top_n]:
+        for p in projects:
             repo = ForgeRepo(
                 forge="gitlab",
                 id=str(p.get("id", "")),
@@ -133,6 +140,12 @@ class GitLabClient(ForgeClient):
                 updated_at=p.get("last_activity_at", ""),
                 url=p.get("web_url", ""),
             )
+
+            # Client-side boolean filter: GitLab's API has no qualifier
+            # support, so --keywords / --keyword-not / --bool-query are
+            # enforced here instead of being silently ignored.
+            if not repo_matches_query(repo, q):
+                continue
 
             created = p.get("created_at", "")
             if created >= since_date:
@@ -160,14 +173,15 @@ class GitLabClient(ForgeClient):
         search for recently active users.
         """
         try:
+            params: dict[str, Any] = {
+                "order_by": "created_at",
+                "sort": "desc",
+                "per_page": top_n,
+            }
             resp = requests.get(
                 f"{self.base_url}/users",
                 headers=self._get_headers(),
-                params={
-                    "order_by": "created_at",
-                    "sort": "desc",
-                    "per_page": top_n,
-                },
+                params=params,
                 timeout=15,
             )
             resp.raise_for_status()

@@ -67,6 +67,41 @@ class TestGiteaClient:
                 assert isinstance(repo, ForgeRepo)
                 assert repo.forge == "gitea"
 
+    @patch("daily_github_pulse.forges.gitea.get_json")
+    def test_search_repos_client_side_bool_query_filter(self, mock_get, client):
+        """Gitea has no qualifier support — --bool-query must still filter."""
+        mock_get.return_value = {"data": [
+            {
+                "id": 1,
+                "full_name": "owner/llm-agent",
+                "stargazers_count": 100,
+                "forks_count": 5,
+                "language": "Python",
+                "description": "An LLM agent framework",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2026-06-01T00:00:00Z",
+                "html_url": "https://gitea.com/owner/llm-agent",
+            },
+            {
+                "id": 2,
+                "full_name": "owner/vision-lib",
+                "stargazers_count": 90,
+                "forks_count": 2,
+                "language": "Python",
+                "description": "Computer vision library",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2026-06-01T00:00:00Z",
+                "html_url": "https://gitea.com/owner/vision-lib",
+            },
+        ]}
+
+        from daily_github_pulse.core.boolean import parse_boolean_query
+
+        ast = parse_boolean_query("LLM AND agent")
+        results = client.search_repos(bool_query=ast, top_n=5)
+        names = [r.full_name for repos in results.values() for r in repos]
+        assert names == ["owner/llm-agent"]
+
     @patch("daily_github_pulse.forges.gitea.requests.get")
     def test_fetch_readme(self, mock_get, client):
         mock_resp = MagicMock()

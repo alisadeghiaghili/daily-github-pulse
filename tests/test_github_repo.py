@@ -964,3 +964,157 @@ class TestBuildKeywordQualifierFromAST:
         node = m.Term("LLM")
         with pytest.raises(ValueError, match="Invalid search_in"):
             m.build_keyword_qualifier(node, search_in="topics")
+
+
+# ──────────────────────────────────────────────
+# Client-side boolean matching (non-GitHub forges)
+# ──────────────────────────────────────────────
+
+from daily_github_pulse.core.boolean import (  # noqa: E402
+    evaluate_bool_node,
+    matches_query_list,
+    repo_matches_query,
+)
+from daily_github_pulse.core.query import SearchQuery  # noqa: E402
+
+
+def _fake_repo(full_name: str, description: str | None):
+    """Minimal ForgeRepo-like object for matching tests."""
+    from daily_github_pulse.forges.base import ForgeRepo
+
+    return ForgeRepo(
+        forge="gitlab",
+        id="1",
+        full_name=full_name,
+        stars=10,
+        forks=1,
+        language=None,
+        description=description,
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-06-01T00:00:00Z",
+        url="https://example.test/x/y",
+    )
+
+
+class TestEvaluateBoolNode:
+    def test_positive_term_substring_match(self):
+        node = m.parse_boolean_query("LLM")
+        assert evaluate_bool_node(node, "a useful llm toolkit") is True
+
+    def test_positive_term_no_match(self):
+        node = m.parse_boolean_query("LLM")
+        assert evaluate_bool_node(node, "database tools") is False
+
+    def test_negated_term(self):
+        node = m.parse_boolean_query("NOT benchmark")
+        assert evaluate_bool_node(node, "an agent framework") is True
+        assert evaluate_bool_node(node, "an agent benchmark suite") is False
+
+    def test_and_node(self):
+        node = m.parse_boolean_query("LLM AND agent")
+        assert evaluate_bool_node(node, "llm agent framework") is True
+        assert evaluate_bool_node(node, "llm only") is False
+
+    def test_or_node(self):
+        node = m.parse_boolean_query("LLM OR GPT")
+        assert evaluate_bool_node(node, "gpt tools") is True
+        assert evaluate_bool_node(node, "vision tools") is False
+
+    def test_nested_group(self):
+        node = m.parse_boolean_query("(LLM OR GPT) AND NOT benchmark")
+        assert evaluate_bool_node(node, "gpt agent framework") is True
+        assert evaluate_bool_node(node, "gpt benchmark suite") is False
+        assert evaluate_bool_node(node, "vision agent framework") is False
+
+
+class TestMatchesQueryList:
+    def test_and_all_present(self):
+        assert matches_query_list(["LLM", "agent"], "AND", [], "llm agent kit") is True
+
+    def test_and_one_missing(self):
+        assert matches_query_list(["LLM", "agent"], "AND", [], "llm only") is False
+
+    def test_or_one_present(self):
+        assert matches_query_list(["LLM", "GPT"], "OR", [], "gpt tools") is True
+
+    def test_or_none_present(self):
+        assert matches_query_list(["LLM", "GPT"], "OR", [], "vision") is False
+
+    def test_not_term_excludes(self):
+        assert matches_query_list(["LLM"], "AND", ["benchmark"], "llm benchmark") is False
+        assert matches_query_list(["LLM"], "AND", ["survey"], "llm toolkit") is True
+
+    def test_case_insensitive(self):
+        assert matches_query_list(["LLM"], "AND", [], "lowercase llm") is True
+
+    def test_wildcard_group_expansion(self):
+        # Wildcard-expanded groups are parsed as sub-expressions.
+        assert (
+            matches_query_list(["(analyse OR analyze)"], "AND", [], "analyze this")
+            is True
+        )
+        assert (
+            matches_query_list(["(analyse OR analyze)"], "AND", [], "optimise")
+            is False
+        )
+
+    def test_invalid_op_falls_back_to_and(self):
+        # An unrecognised operator is defensively treated as AND
+        # (narrower results).  "a z" fails AND because z is missing —
+        # under OR it would have passed.
+        assert matches_query_list(["a", "b"], "XOR", [], "a b") is True
+        assert matches_query_list(["a", "z"], "XOR", [], "a b") is False
+        assert matches_query_list(["a"], "XOR", [], "a") is True
+
+
+class TestRepoMatchesQuery:
+    def test_browse_mode_matches_everything(self):
+        q = SearchQuery()
+        repo = _fake_repo("owner/repo", "anything")
+        assert repo_matches_query(repo, q) is True
+
+    def test_single_keyword_matches_name(self):
+        q = SearchQuery(keyword="LLM")
+        assert repo_matches_query(_fake_repo("llm-toolkit", ""), q) is True
+        assert repo_matches_query(_fake_repo("db-tools", ""), q) is False
+
+    def test_single_keyword_matches_description(self):
+        q = SearchQuery(keyword="inference")
+        repo = _fake_repo("x/y", "Fast inference server")
+        assert repo_matches_query(repo, q) is True
+
+    def test_keywords_and_path(self):
+        q = SearchQuery(keywords=["LLM", "agent"])
+        assert repo_matches_query(_fake_repo("x/y", "llm agent kit"), q) is True
+        assert repo_matches_query(_fake_repo("x/y", "llm only"), q) is False
+
+    def test_keyword_not_excludes(self):
+        q = SearchQuery(keywords=["LLM"], keyword_not=["benchmark"])
+        assert repo_matches_query(_fake_repo("x/y", "llm benchmark"), q) is False
+        assert repo_matches_query(_fake_repo("x/y", "llm toolkit"), q) is True
+
+    def test_bool_query_ast(self):
+        ast = m.parse_boolean_query("(LLM OR GPT) AND NOT benchmark")
+        q = SearchQuery(bool_query=ast)
+        assert repo_matches_query(_fake_repo("x/y", "gpt agent"), q) is True
+        assert repo_matches_query(_fake_repo("x/y", "gpt benchmark"), q) is False
+
+    def test_search_in_name_only_ignores_description(self):
+        q = SearchQuery(keyword="inference", search_in="name")
+        repo = _fake_repo("x/y", "inference server")  # match only in description
+        assert repo_matches_query(repo, q) is False
+
+    def test_search_in_readme_only_keeps_everything(self):
+        # readme is unavailable in forge search payloads — cannot honour,
+        # so keep the repo rather than silently dropping it.
+        q = SearchQuery(keyword="inference", search_in="readme")
+        assert repo_matches_query(_fake_repo("x/y", "unrelated"), q) is True
+
+    def test_keyword_not_only(self):
+        q = SearchQuery(keyword_not=["survey"])
+        assert repo_matches_query(_fake_repo("x/y", "a survey repo"), q) is False
+        assert repo_matches_query(_fake_repo("x/y", "a toolkit"), q) is True
+
+    def test_none_description_handled(self):
+        q = SearchQuery(keyword="anything")
+        assert repo_matches_query(_fake_repo("x/y", None), q) is False

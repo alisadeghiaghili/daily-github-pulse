@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any
 
 import requests
 
@@ -18,6 +19,9 @@ from daily_github_pulse.core.query import SearchQuery
 
 from .base import ForgeClient, ForgeRepo, ForgeUser, resolve_search_query
 from . import register_forge
+
+if TYPE_CHECKING:
+    from daily_github_pulse.core.boolean import BoolNode, Term
 
 
 def _get_headers(token: str | None = None) -> dict:
@@ -62,7 +66,7 @@ class GitHubClient(ForgeClient):
         keyword_op: str = "AND",
         keyword_not: list[str] | None = None,
         search_in: str = "name,description",
-        bool_query: object | None = None,
+        bool_query: "Term | BoolNode | None" = None,
     ) -> tuple[str, bool]:
         """Build keyword qualifier and determine if in search mode.
 
@@ -202,10 +206,16 @@ class GitHubClient(ForgeClient):
         for query in queries:
             if len(raw_users) >= top_n:
                 break
+            params: dict[str, Any] = {
+                "q": query,
+                "sort": "followers",
+                "order": "desc",
+                "per_page": top_n,
+            }
             resp = requests.get(
                 f"{self.BASE_URL}/search/users",
                 headers=_get_headers(self.token),
-                params={"q": query, "sort": "followers", "order": "desc", "per_page": top_n},
+                params=params,
                 timeout=15,
             )
             resp.raise_for_status()

@@ -126,6 +126,16 @@ class ForgeClient(ABC):
     has its own API quirks that require custom logic.
     """
 
+    def __init__(self, token: str | None = None, **kwargs: object) -> None:
+        """Accept an optional auth token.
+
+        Subclasses override this to read their forge-specific environment
+        variable defaults (e.g. ``GITHUB_TOKEN``).  The signature exists so
+        the :func:`~daily_github_pulse.forges.get_forge` factory can pass
+        ``token=`` to any registered client in a type-safe way.
+        """
+        self.token = token
+
     @abstractmethod
     def search_repos(
         self,
@@ -138,7 +148,7 @@ class ForgeClient(ABC):
         keyword_not: list[str] | None = None,
         search_in: str = "name,description",
         bool_query: object | None = None,
-        query: object | None = None,
+        query: SearchQuery | None = None,
     ) -> dict[str, list[ForgeRepo]]:
         """Search trending repositories.
 

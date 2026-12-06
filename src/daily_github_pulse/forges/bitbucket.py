@@ -11,6 +11,7 @@ import os
 
 import requests
 
+from daily_github_pulse.core.boolean import repo_matches_query
 from daily_github_pulse.core.http import RateLimitError, get_json, open_session
 from daily_github_pulse.core.query import SearchQuery
 
@@ -100,13 +101,19 @@ class BitbucketClient(ForgeClient):
         elif q.keywords:
             search_terms.extend(q.keywords)
 
+        # Wildcard-expanded groups like "(analyse OR analyze)" are not
+        # expressible in Bitbucket's plain-text ``q`` param — sending them
+        # literally would match nothing.  Keep only simple terms for
+        # candidate narrowing; the client-side filter enforces semantics.
+        simple_terms = [t for t in search_terms if not ("(" in t and ")" in t)]
+
         params = {
             "sort": "-stargazers_count",
             "pagelen": min(q.top_n * 2, 50),
         }
 
-        if search_terms:
-            params["q"] = " ".join(search_terms)
+        if simple_terms:
+            params["q"] = " ".join(simple_terms)
 
         session = self._session()
         try:
@@ -141,6 +148,12 @@ class BitbucketClient(ForgeClient):
                 updated_at=r.get("updated_on", ""),
                 url=r.get("links", {}).get("html", {}).get("href", ""),
             )
+
+            # Client-side boolean filter: Bitbucket's API has no qualifier
+            # support, so --keywords / --keyword-not / --bool-query are
+            # enforced here instead of being silently ignored.
+            if not repo_matches_query(repo, q):
+                continue
 
             created = r.get("created_on", "")
             if created >= since_date:

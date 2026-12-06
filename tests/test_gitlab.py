@@ -73,6 +73,62 @@ class TestGitLabClient:
         results = client.search_repos(since_days=1, top_n=5)
         assert results == {}
 
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_search_repos_client_side_keyword_filter(self, mock_get, client):
+        """GitLab has no qualifier support — --keywords must still filter."""
+        mock_get.return_value = [
+            {
+                "id": 1,
+                "path_with_namespace": "owner/llm-toolkit",
+                "star_count": 100,
+                "forks_count": 5,
+                "description": "A toolkit for LLM agents",
+                "created_at": "2025-01-01T00:00:00Z",
+                "last_activity_at": "2026-06-01T00:00:00Z",
+                "web_url": "https://gitlab.com/owner/llm-toolkit",
+            },
+            {
+                "id": 2,
+                "path_with_namespace": "owner/db-tools",
+                "star_count": 90,
+                "forks_count": 2,
+                "description": "Database utilities",
+                "created_at": "2025-01-01T00:00:00Z",
+                "last_activity_at": "2026-06-01T00:00:00Z",
+                "web_url": "https://gitlab.com/owner/db-tools",
+            },
+        ]
+
+        results = client.search_repos(keywords=["LLM"], top_n=5)
+        names = [r.full_name for repos in results.values() for r in repos]
+        assert names == ["owner/llm-toolkit"]
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_search_repos_client_side_not_filter(self, mock_get, client):
+        mock_get.return_value = [
+            {
+                "id": 1,
+                "path_with_namespace": "owner/benchmark-suite",
+                "star_count": 100,
+                "forks_count": 5,
+                "description": "LLM benchmark suite",
+                "created_at": "2025-01-01T00:00:00Z",
+                "last_activity_at": "2026-06-01T00:00:00Z",
+                "web_url": "https://gitlab.com/owner/benchmark-suite",
+            },
+        ]
+
+        results = client.search_repos(keywords=["LLM"], keyword_not=["benchmark"], top_n=5)
+        assert results == {}
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_search_repos_wildcard_group_not_sent_literally(self, mock_get, client):
+        """A wildcard-expanded group must not be sent as literal search text."""
+        mock_get.return_value = []
+        client.search_repos(keywords=["(analyse OR analyze)"], top_n=5)
+        params = mock_get.call_args.kwargs["params"]
+        assert "search" not in params or "(" not in params.get("search", "")
+
     @patch("daily_github_pulse.forges.gitlab.requests.get")
     def test_fetch_readme(self, mock_get, client):
         mock_resp = MagicMock()

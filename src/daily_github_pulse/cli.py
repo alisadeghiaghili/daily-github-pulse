@@ -32,6 +32,7 @@ from daily_github_pulse.core.export import (
     write_output,
 )
 from daily_github_pulse.core.periods import PERIOD_DAYS, resolve_period
+from daily_github_pulse.core.query import SearchQuery
 from daily_github_pulse.core.velocity import (
     SNAPSHOT_FILE,
     load_snapshots,
@@ -47,9 +48,9 @@ try:
     )
 except ImportError:
     RICH_AVAILABLE = False
-    print_header = None
-    print_repo_table = None
-    print_developer_table = None
+    print_header = None  # type: ignore[assignment]
+    print_repo_table = None  # type: ignore[assignment]
+    print_developer_table = None  # type: ignore[assignment]
 
 from daily_github_pulse.display.plain import (  # noqa: E402
     format_forge_repo,
@@ -83,8 +84,15 @@ def search_multi_forge(
     bool_query: object | None = None,
     gitea_url: str | None = None,
     workers: int = 4,
+    query: SearchQuery | None = None,
 ) -> dict[str, dict]:
-    """Search multiple forges in parallel."""
+    """Search multiple forges in parallel.
+
+    When a validated ``SearchQuery`` is supplied via *query* (the
+    preferred path), it is forwarded to each forge client as-is.
+    Otherwise the legacy keyword arguments are passed through and
+    re-normalised inside each client.
+    """
     from daily_github_pulse.forges import get_forge
 
     def _search_one(forge_name: str) -> tuple[str, dict]:
@@ -93,17 +101,20 @@ def search_multi_forge(
             kwargs["base_url"] = f"{gitea_url.rstrip('/')}/api/v1"
 
         client = get_forge(forge_name, **kwargs)
-        results = client.search_repos(
-            language=language,
-            since_days=since_days,
-            top_n=top_n,
-            keyword=keyword,
-            keywords=keywords,
-            keyword_op=keyword_op,
-            keyword_not=keyword_not,
-            search_in=search_in,
-            bool_query=bool_query,
-        )
+        if query is not None:
+            results = client.search_repos(query=query)
+        else:
+            results = client.search_repos(
+                language=language,
+                since_days=since_days,
+                top_n=top_n,
+                keyword=keyword,
+                keywords=keywords,
+                keyword_op=keyword_op,
+                keyword_not=keyword_not,
+                search_in=search_in,
+                bool_query=bool_query,
+            )
         return forge_name, results
 
     all_results: dict[str, dict] = {}
@@ -266,7 +277,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--search-in",
         default="name,description",
         metavar="FIELDS",
-        help="Comma-separated fields: name, description, readme.",
+        help=(
+            "Comma-separated fields: name, description, readme. "
+            "Note: 'readme' is significantly slower and is not supported "
+            "by GitLab/Gitea/Bitbucket (they match name and description only)."
+        ),
     )
     parser.add_argument(
         "--bool-query",
@@ -405,7 +420,7 @@ def main() -> None:
         os.environ["GITEA_TOKEN"] = args.gitea_token
 
     if args.developers:
-        if RICH_AVAILABLE and print_header:
+        if RICH_AVAILABLE and print_header is not None:
             print_header(since_days, mode="developers")
         else:
             print(
@@ -450,7 +465,7 @@ def main() -> None:
                 )
         return
 
-    if RICH_AVAILABLE and print_header:
+    if RICH_AVAILABLE and print_header is not None:
         print_header(since_days, mode="repos", wildcard=args.wildcard)
     else:
         print(
@@ -485,33 +500,34 @@ def main() -> None:
     if args.wildcard and effective_keywords:
         effective_keywords = apply_wildcards_to_keywords(effective_keywords)
 
+    # Build and validate ONE SearchQuery for this run — the preferred
+    # input path for forge clients.  This also catches invalid top_n /
+    # since_days / keyword_op early with a clean CLI error (exit 2)
+    # instead of a ValueError traceback or a silently wrong query.
+    try:
+        search_q = SearchQuery.from_kwargs(
+            language=args.language,
+            since_days=since_days,
+            top_n=args.top,
+            keyword=args.keyword,
+            keywords=effective_keywords,
+            keyword_op=args.keyword_op,
+            keyword_not=args.keyword_not,
+            search_in=args.search_in,
+            bool_query=bool_query_ast,
+        ).validate()
+    except ValueError as exc:
+        parser.error(str(exc))
+
     if len(forge_names) == 1:
         from daily_github_pulse.forges import get_forge
 
         client = get_forge(forge_names[0])
-        repos_by_category = client.search_repos(
-            language=args.language,
-            since_days=since_days,
-            top_n=args.top,
-            keyword=args.keyword,
-            keywords=effective_keywords,
-            keyword_op=args.keyword_op,
-            keyword_not=args.keyword_not,
-            search_in=args.search_in,
-            bool_query=bool_query_ast,
-        )
+        repos_by_category = client.search_repos(query=search_q)
     else:
         multi_results = search_multi_forge(
             forge_names,
-            language=args.language,
-            since_days=since_days,
-            top_n=args.top,
-            keyword=args.keyword,
-            keywords=effective_keywords,
-            keyword_op=args.keyword_op,
-            keyword_not=args.keyword_not,
-            search_in=args.search_in,
-            bool_query=bool_query_ast,
+            query=search_q,
             gitea_url=args.gitea_url,
         )
         merged = merge_forge_results(multi_results, top_n=args.top)
@@ -558,7 +574,7 @@ def main() -> None:
     snapshots = load_snapshots()
 
     if args.output == "text":
-        if RICH_AVAILABLE and print_repo_table:
+        if RICH_AVAILABLE and print_repo_table is not None:
             print_repo_table(repos_by_category, snapshots)
         else:
             from daily_github_pulse.forges.base import ForgeRepo as _ForgeRepo

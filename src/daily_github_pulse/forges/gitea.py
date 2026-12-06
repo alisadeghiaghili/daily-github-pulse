@@ -9,9 +9,11 @@ Implements the ForgeClient interface for Gitea-compatible APIs
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import requests
 
+from daily_github_pulse.core.boolean import repo_matches_query
 from daily_github_pulse.core.http import RateLimitError, get_json, open_session
 from daily_github_pulse.core.query import SearchQuery
 
@@ -81,13 +83,19 @@ class GiteaClient(ForgeClient):
         elif q.keywords:
             search_terms.extend(q.keywords)
 
+        # Wildcard-expanded groups like "(analyse OR analyze)" are not
+        # expressible in Gitea's plain-text ``q`` param — sending them
+        # literally would match nothing.  Keep only simple terms for
+        # candidate narrowing; the client-side filter enforces semantics.
+        simple_terms = [t for t in search_terms if not ("(" in t and ")" in t)]
+
         params = {
             "sort": "stars",
             "order": "desc",
             "limit": min(q.top_n * 2, 50),
         }
-        if search_terms:
-            params["q"] = " ".join(search_terms)
+        if simple_terms:
+            params["q"] = " ".join(simple_terms)
         if q.language:
             params["q"] = f"{params.get('q', '')} language:{q.language}".strip()
 
@@ -124,6 +132,12 @@ class GiteaClient(ForgeClient):
                 url=r.get("html_url", ""),
             )
 
+            # Client-side boolean filter: Gitea's API has no qualifier
+            # support, so --keywords / --keyword-not / --bool-query are
+            # enforced here instead of being silently ignored.
+            if not repo_matches_query(repo, q):
+                continue
+
             created = r.get("created_at", "")
             if created >= since_date:
                 new_repos.append(repo)
@@ -152,14 +166,15 @@ class GiteaClient(ForgeClient):
     ) -> list[ForgeUser]:
         """Search users on Gitea/Codeberg."""
         try:
+            params: dict[str, Any] = {
+                "sort": "followers_count",
+                "order": "desc",
+                "limit": top_n,
+            }
             resp = requests.get(
                 f"{self.base_url}/users/search",
                 headers=self._get_headers(),
-                params={
-                    "sort": "followers_count",
-                    "order": "desc",
-                    "limit": top_n,
-                },
+                params=params,
                 timeout=15,
             )
             resp.raise_for_status()

@@ -79,6 +79,36 @@ class TestBitbucketClient:
                 assert isinstance(repo, ForgeRepo)
                 assert repo.forge == "bitbucket"
 
+    @patch("daily_github_pulse.forges.bitbucket.get_json")
+    def test_search_repos_client_side_keyword_filter(self, mock_get, client):
+        """Bitbucket has no qualifier support — --keywords must still filter."""
+        mock_get.return_value = {"values": [
+            {
+                "uuid": "{aaa}",
+                "full_name": "owner/llm-toolkit",
+                "stargazers_count": 100,
+                "forks_count": 5,
+                "description": "A toolkit for LLM agents",
+                "created_on": "2025-01-01T00:00:00+00:00",
+                "updated_on": "2026-06-01T00:00:00+00:00",
+                "links": {"html": {"href": "https://bitbucket.org/owner/llm-toolkit"}},
+            },
+            {
+                "uuid": "{bbb}",
+                "full_name": "owner/db-tools",
+                "stargazers_count": 90,
+                "forks_count": 2,
+                "description": "Database utilities",
+                "created_on": "2025-01-01T00:00:00+00:00",
+                "updated_on": "2026-06-01T00:00:00+00:00",
+                "links": {"html": {"href": "https://bitbucket.org/owner/db-tools"}},
+            },
+        ]}
+
+        results = client.search_repos(keywords=["LLM"], top_n=5)
+        names = [r.full_name for repos in results.values() for r in repos]
+        assert names == ["owner/llm-toolkit"]
+
     @patch("daily_github_pulse.forges.bitbucket.requests.get")
     def test_fetch_readme(self, mock_get, client):
         mock_resp = MagicMock()

@@ -238,6 +238,72 @@ class TestCliMutualExclusion:
         )
 
 
+class TestCliSearchQueryWiring:
+    """The CLI builds ONE validated SearchQuery and passes query= to clients."""
+
+    def _run_main(self, monkeypatch, argv, fake_results=None):
+        import sys
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(sys, "argv", ["prog"] + argv)
+        if fake_results is None:
+            fake_results = {}
+
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_client = mock_gf.return_value
+            mock_client.search_repos.return_value = fake_results
+            with patch.object(cli, "load_snapshots", return_value={}):
+                with patch.object(cli, "save_snapshots"):
+                    cli.main()
+        return mock_gf, mock_client
+
+    def test_top_n_zero_exits_2(self, monkeypatch):
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(sys, "argv", ["prog", "-n", "0"])
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        assert exc_info.value.code == 2
+
+    def test_days_zero_exits_2(self, monkeypatch):
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(sys, "argv", ["prog", "-d", "0"])
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main()
+        assert exc_info.value.code == 2
+
+    def test_single_forge_receives_search_query(self, monkeypatch):
+        from daily_github_pulse.core.query import SearchQuery
+
+        _, mock_client = self._run_main(
+            monkeypatch, ["--forge", "github", "-l", "python", "-n", "3"],
+            fake_results={"New Today": []},
+        )
+        _, kwargs = mock_client.search_repos.call_args
+        q = kwargs.get("query")
+        assert isinstance(q, SearchQuery)
+        assert q.language == "python"
+        assert q.top_n == 3
+        assert q.since_days == 1
+
+    def test_multi_forge_receives_search_query(self, monkeypatch):
+        from daily_github_pulse.core.query import SearchQuery
+
+        _, mock_client = self._run_main(
+            monkeypatch,
+            ["--forge", "github,gitlab", "--keywords", "LLM", "agent"],
+            fake_results={},
+        )
+        # Both forge clients were asked with a validated SearchQuery
+        assert mock_client.search_repos.call_count == 2
+        for call in mock_client.search_repos.call_args_list:
+            _, kwargs = call
+            q = kwargs.get("query")
+            assert isinstance(q, SearchQuery)
+            assert q.keywords == ("LLM", "agent")
+
+
 class TestGitHubClientSearchQuery:
     def test_accepts_search_query_object(self):
         from daily_github_pulse.forges.github import GitHubClient

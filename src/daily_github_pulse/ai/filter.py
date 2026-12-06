@@ -196,7 +196,14 @@ def call_anthropic(
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
-    return msg.content[0].text.strip()
+    # ``content`` is a union of block types; only text blocks carry .text.
+    block = msg.content[0]
+    text = getattr(block, "text", None)
+    if not isinstance(text, str):
+        raise RuntimeError(
+            f"Anthropic response contained no text block (got {type(block).__name__})"
+        )
+    return text.strip()
 
 
 def is_repo_relevant(

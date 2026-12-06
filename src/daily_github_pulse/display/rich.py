@@ -17,6 +17,7 @@ Requires: pip install rich
 
 from __future__ import annotations
 
+from typing import Any
 
 try:
     from rich import box
@@ -141,6 +142,9 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
         print()
         return
 
+    if console is None:  # invariant: RICH_AVAILABLE implies a console
+        return
+
     info_lines = [
         f"[bold cyan]🔍  {label}[/bold cyan]  "
         f"[dim]— last {day_str}[/dim]",
@@ -188,6 +192,9 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
                 continue
             for i, repo in enumerate(repos, start=1):
                 _print_repo_plain(repo, i, snapshots)
+        return
+
+    if console is None:  # invariant: RICH_AVAILABLE implies a console
         return
 
     from daily_github_pulse.core.velocity import star_delta, daily_velocity
@@ -266,10 +273,10 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
             # Language cell with colour
             lang_text = Text(lang, style=_language_style(lang))
 
-            row = [str(i)]
+            row: list[Any] = [str(i)]
             if has_forge:
                 forge_label = forge.upper() if forge else ""
-                forge_color = _forge_colors.get(forge, "white")
+                forge_color = _forge_colors.get(forge or "", "white")
                 row.append(Text(forge_label, style=f"bold {forge_color}"))
             row.extend([
                 repo_text,
@@ -330,7 +337,7 @@ def _print_repo_plain(repo, rank: int, snapshots: dict) -> None:
 # Public: developer display
 # ──────────────────────────────────────────────────────────────────────────────
 
-def print_developer_table(developers: list[dict]) -> None:
+def print_developer_table(developers: list[Any]) -> None:
     """
     Render trending developers as a Rich table.
 
@@ -343,12 +350,17 @@ def print_developer_table(developers: list[dict]) -> None:
         developers: Output of ``search_trending_developers()`` or multi-forge search.
     """
     if not RICH_AVAILABLE:
-        from daily_github_pulse.display.plain import format_developer
+        from daily_github_pulse.display.plain import format_developer, format_forge_user
+        from daily_github_pulse.forges.base import ForgeUser as _ForgeUser
+
         for i, user in enumerate(developers, start=1):
-            if hasattr(user, "login"):
-                print(f"#{i}  [{user.forge.upper()}] {user.login}  ({user.name or user.login})")
+            if isinstance(user, _ForgeUser):
+                print(format_forge_user(user, i))
             else:
                 print(format_developer(user, i))
+        return
+
+    if console is None:  # invariant: RICH_AVAILABLE implies a console
         return
 
     from daily_github_pulse.forges.base import ForgeUser as _ForgeUser
@@ -419,10 +431,10 @@ def print_developer_table(developers: list[dict]) -> None:
         if name:
             dev_text.append(f"  {name}", style="dim")
 
-        row = [str(i)]
+        row: list[Any] = [str(i)]
         if has_forge:
             forge_label = forge.upper() if forge else ""
-            forge_color = _forge_colors.get(forge, "white")
+            forge_color = _forge_colors.get(forge or "", "white")
             row.append(Text(forge_label, style=f"bold {forge_color}"))
         row.extend([
             dev_text,
