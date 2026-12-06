@@ -45,13 +45,13 @@ If `rich` is installed the output renders as a colour table with clickable links
 ```bash
 git clone https://github.com/alisadeghiaghili/daily-github-pulse.git
 cd daily-github-pulse
-pip install -r requirements.txt      # includes rich for coloured output
+pip install -e ".[rich,wildcard]"   # package + coloured output + wildcard
 
 # Recommended: add a GitHub token (raises limit from 60 to 5,000 req/hr)
 cp .env.example .env
 # Set GITHUB_TOKEN=ghp_... inside .env
 
-python github_repo_of_the_day.py
+daily-github-pulse
 ```
 
 No complex setup. No config files. Just run it.
@@ -62,22 +62,22 @@ No complex setup. No config files. Just run it.
 
 ```bash
 # Top Python repos this week
-python github_repo_of_the_day.py -l python -p week
+daily-github-pulse -l python -p week
 
 # Looking for LLM + agent projects?
-python github_repo_of_the_day.py --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
+daily-github-pulse --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
 
 # Wildcard: analy?e → analyse OR analyze
-python github_repo_of_the_day.py --keywords "analy?e" --wildcard
+daily-github-pulse --keywords "analy?e" --wildcard
 
 # Trending developers
-python github_repo_of_the_day.py --developers -l python
+daily-github-pulse --developers -l python
 
 # Export to CSV
-python github_repo_of_the_day.py -l go -o csv -f results.csv
+daily-github-pulse -l go -o csv -f results.csv
 
 # AI-powered filter — only production-ready inference servers
-python github_repo_of_the_day.py --keywords LLM --ai-filter --ai-filter-query "production-ready LLM inference servers"
+daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "production-ready LLM inference servers"
 ```
 
 ---
@@ -122,10 +122,10 @@ On every run, star counts are saved to `~/.daily-github-pulse/snapshots.json`. T
 
 ```bash
 # Skip saving a snapshot for this run
-python github_repo_of_the_day.py --no-snapshot
+daily-github-pulse --no-snapshot
 
 # Wipe all stored snapshots
-python github_repo_of_the_day.py --clear-snapshots
+daily-github-pulse --clear-snapshots
 ```
 
 ---
@@ -135,26 +135,26 @@ python github_repo_of_the_day.py --clear-snapshots
 ### Single keyword
 
 ```bash
-python github_repo_of_the_day.py --keyword "vector database"
+daily-github-pulse --keyword "vector database"
 ```
 
 ### Multi-keyword boolean
 
 ```bash
 # AND: both terms must appear
-python github_repo_of_the_day.py --keywords LLM agent --keyword-op AND
+daily-github-pulse --keywords LLM agent --keyword-op AND
 
 # OR: either term
-python github_repo_of_the_day.py --keywords LLM GPT Claude --keyword-op OR
+daily-github-pulse --keywords LLM GPT Claude --keyword-op OR
 
 # Exclude terms
-python github_repo_of_the_day.py --keywords LLM agent --keyword-not benchmark survey
+daily-github-pulse --keywords LLM agent --keyword-not benchmark survey
 ```
 
 ### Full boolean expression
 
 ```bash
-python github_repo_of_the_day.py --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
+daily-github-pulse --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
 ```
 
 | Syntax | Meaning | Example |
@@ -171,11 +171,11 @@ Requires `pip install nltk`.
 
 ```bash
 # ? = exactly one character
-python github_repo_of_the_day.py --keywords "analy?e" --wildcard
+daily-github-pulse --keywords "analy?e" --wildcard
 # → query becomes: (analyse OR analyze)
 
 # * = zero or more characters
-python github_repo_of_the_day.py --keywords "optimiz*" agent --wildcard
+daily-github-pulse --keywords "optimiz*" agent --wildcard
 # → query becomes: (optimize OR optimized OR optimizing ...) AND agent
 ```
 
@@ -185,10 +185,10 @@ python github_repo_of_the_day.py --keywords "optimiz*" agent --wildcard
 
 ```bash
 # Default: name and description only
-python github_repo_of_the_day.py --keywords MCP server
+daily-github-pulse --keywords MCP server
 
 # Also search README content
-python github_repo_of_the_day.py --keywords MCP server -s name,description,readme
+daily-github-pulse --keywords MCP server --search-in name,description,readme
 ```
 
 ---
@@ -198,10 +198,10 @@ python github_repo_of_the_day.py --keywords MCP server -s name,description,readm
 Post-filter results through an LLM that reads each repo's description and README snippet, then decides whether it matches your intent.
 
 ```bash
-python github_repo_of_the_day.py --keywords LLM --ai-filter --ai-filter-query "production-ready LLM inference servers"
+daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "production-ready LLM inference servers"
 
 # With graceful fallback when LLM is unavailable
-python github_repo_of_the_day.py --keywords agent --ai-filter --ai-filter-query "autonomous coding agents" --ai-filter-fallback passthrough
+daily-github-pulse --keywords agent --ai-filter --ai-filter-query "autonomous coding agents" --ai-filter-fallback passthrough
 ```
 
 ### Supported Backends
@@ -277,6 +277,8 @@ Get a token → [github.com/settings/tokens](https://github.com/settings/tokens)
 | AI | `--ai-filter-query "QUERY"` | Natural-language description of your intent |
 | AI | `--ai-filter-fallback` | `fail` or `passthrough` |
 | Auth | `--token TOKEN` | **Deprecated** — hidden from `--help`. Prefer `GITHUB_TOKEN` env var (process-listing leak risk) |
+| Auth | env `GITLAB_TOKEN` / `GITEA_TOKEN` | GitLab / Gitea tokens (preferred method) |
+| Other | `--version` | Show version |
 
 </details>
 
@@ -286,13 +288,13 @@ Get a token → [github.com/settings/tokens](https://github.com/settings/tokens)
 
 ```bash
 # JSON to stdout (pipe into jq)
-python github_repo_of_the_day.py -o json | jq '.[].full_name'
+daily-github-pulse -o json | jq '.[].full_name'
 
 # CSV to file
-python github_repo_of_the_day.py -o csv -f results.csv
+daily-github-pulse -o csv -f results.csv
 
 # Developers as JSON
-python github_repo_of_the_day.py --developers -o json
+daily-github-pulse --developers -o json
 ```
 
 **CSV fields (repos):** `rank`, `category`, `full_name`, `stars`, `star_delta`, `daily_velocity`, `forks`, `language`, `description`, `created_at`, `updated_at`, `url`

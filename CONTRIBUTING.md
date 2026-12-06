@@ -84,7 +84,7 @@ pip install pytest-cov
 pytest tests/ --cov=github_repo_of_the_day --cov=daily_github_pulse --cov=forges --cov-report=term-missing
 ```
 
-All tests must pass before opening a PR (currently 200+). The CI matrix runs on Python 3.9–3.14.
+All tests must pass before opening a PR (currently 250+). The CI matrix runs on Python 3.9–3.14 and lints with `ruff`.
 
 ---
 
@@ -100,7 +100,9 @@ daily-github-pulse/
 │   │   ├── boolean.py            # AST + qualifier builder + wildcards
 │   │   ├── velocity.py           # snapshots + star velocity
 │   │   ├── export.py             # JSON/CSV export
-│   │   └── periods.py            # look-back windows
+│   │   ├── http.py               # shared session + rate-limit-aware get_json
+│   │   ├── periods.py            # look-back windows
+│   │   └── query.py              # SearchQuery model (preferred client input)
 │   ├── forges/                   # GitHub, GitLab, Gitea, Bitbucket
 │   ├── ai/filter.py              # LLM relevance filter
 │   └── display/                  # rich + plain formatters
@@ -136,7 +138,7 @@ git checkout -b feat/your-feature-name
 pytest tests/ -v
 
 # 4. Quick smoke test against the real API (optional, needs token)
-python github_repo_of_the_day.py --top 3
+daily-github-pulse --top 3
 
 # 5. Commit
 git add -p                      # stage changes selectively

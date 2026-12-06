@@ -50,13 +50,13 @@ PYTHONPATH=src python -m daily_github_pulse --forge github,gitlab
 ```bash
 git clone https://github.com/alisadeghiaghili/daily-github-pulse.git
 cd daily-github-pulse
-pip install -r requirements.txt      # شامل rich برای خروجی رنگی
+pip install -e ".[rich,wildcard]"   # نصب پکیج + خروجی رنگی + wildcard
 
 # توصیه می‌شه: توکن GitHub اضافه کن (۵۰۰۰ درخواست/ساعت)
 cp .env.example .env
 # GITHUB_TOKEN=ghp_... را در .env ست کن
 
-python github_repo_of_the_day.py
+daily-github-pulse
 ```
 
 همین. نیازی به تنظیمات پیچیده‌ای نیست.
@@ -67,22 +67,22 @@ python github_repo_of_the_day.py
 
 ```bash
 # repo‌های Python این هفته
-python github_repo_of_the_day.py -l python -p week
+daily-github-pulse -l python -p week
 
 # دنبال ابزارهای LLM و agent می‌گردی؟
-python github_repo_of_the_day.py --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
+daily-github-pulse --bool-query '(LLM OR GPT) AND agent AND NOT benchmark'
 
 # wildcard: analy?e → analyse OR analyze
-python github_repo_of_the_day.py --keywords "analy?e" --wildcard
+daily-github-pulse --keywords "analy?e" --wildcard
 
 # توسعه‌دهنده‌های در حال رشد
-python github_repo_of_the_day.py --developers -l python
+daily-github-pulse --developers -l python
 
 # خروجی CSV
-python github_repo_of_the_day.py -l go -o csv -f results.csv
+daily-github-pulse -l go -o csv -f results.csv
 
 # فیلتر هوشمند با هوش مصنوعی
-python github_repo_of_the_day.py --keywords LLM --ai-filter --ai-filter-query "inference server آماده production"
+daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "inference server آماده production"
 ```
 
 ---
@@ -128,7 +128,9 @@ python github_repo_of_the_day.py --keywords LLM --ai-filter --ai-filter-query "i
 | AI | `--ai-filter-query "QUERY"` | توضیح هدف به زبان طبیعی |
 | AI | `--ai-filter-fallback passthrough` | رفتار وقتی LLM در دسترس نیست |
 | احراز هویت | env `GITHUB_TOKEN` | **روش ترجیحی** — توکن در محیط یا `.env` |
-| احراز هویت | `--token TOKEN` | منسوخ (DeprecationWarning) — در process list دیده می‌شود |
+| احراز هویت | env `GITLAB_TOKEN` / `GITEA_TOKEN` | توکن GitLab / Gitea (روش ترجیحی) |
+| احراز هویت | `--token TOKEN` | منسوخ — از `--help` پنهان است؛ در process list دیده می‌شود |
+| سایر | `--version` | نمایش نسخه |
 
 </details>
 
@@ -136,7 +138,7 @@ python github_repo_of_the_day.py --keywords LLM --ai-filter --ai-filter-query "i
 
 ## خروجی Rich (اختیاری)
 
-`rich` به عنوان یک dependency پیشنهادی در `requirements.txt` قرار داره. اگر نصب باشه:
+`rich` به عنوان یک dependency پیشنهادی در `pyproject.toml` (اکسترا `rich`) قرار داره. اگر نصب باشه:
 
 - جداول رنگی با border گرد
 - لینک‌های کلیکی روی نام repo و developer
@@ -161,10 +163,10 @@ pip install rich   # یه بار کافیه
 
 ```bash
 # snapshot این اجرا رو ذخیره نکن
-python github_repo_of_the_day.py --no-snapshot
+daily-github-pulse --no-snapshot
 
 # همه snapshot‌ها رو پاک کن
-python github_repo_of_the_day.py --clear-snapshots
+daily-github-pulse --clear-snapshots
 ```
 
 ---

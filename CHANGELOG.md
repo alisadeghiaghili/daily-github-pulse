@@ -6,6 +6,50 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.1] — 2026-12-06
+
+Code-review remediation round (see `REVIEW-2026-11-29.md`). All fixes
+landed **after** the v3.2.0 tag; v3.2.0 itself shipped without them.
+
+### Fixed
+- **B1**: `--wildcard` expansion no longer double-quoted into a literal-phrase search — terms containing parentheses (NLTK expansions) are emitted as boolean sub-expressions
+- **B2**: multi-keyword `--keywords` / `--bool-query` now scope **every** term with `in:` (GitHub binds `in:` to the immediately-preceding term; previously only the last term was scoped)
+- **B3**: removed dead `Term = None` / `BoolNode = None` placeholders in `forges/base.py`
+- **B4**: narrowed over-broad `except (RequestException, Exception)` in GitHub developer enrichment
+- **B5**: `BitbucketClient(token=…)` now honours the token as an app-password override (was silently discarded)
+- **B6**: GitLab date filter uses `last_activity_after` (was `updated_after`, a parameter GitLab ignores)
+- **B7**: GitLab / Gitea / Bitbucket search failures log a stderr warning before returning `{}` (were silent)
+- **B9**: `SearchQuery.since_date` uses UTC (was local `date.today()`)
+- **B11**: no-Rich plain-text fallback handles `ForgeRepo` objects (was dict-only → `TypeError`)
+- **B12**: AI-filter README snippets dispatch to the correct forge client (was GitHub-only — GitLab/Gitea/Bitbucket repos were judged on description alone)
+- **B13**: `star_delta()` tolerates snapshot entries missing the `"stars"` key
+- **B14**: `PERIOD_DAYS` frozen via `MappingProxyType`
+- CLI: mutually-exclusive `--keyword` / `--keywords` / `--bool-query` now fail fast with a clean argparse error (was an uncaught `ValueError` traceback, or a per-forge "search failed" warning in multi-forge mode)
+
+### Changed
+- Deprecated token flags (`--token`, `--gitlab-token`, `--gitea-token`) are **hidden from `--help`** (`argparse.SUPPRESS`) and print a stderr `WARNING:` in addition to `DeprecationWarning`
+- `print_header()` restores the v2.x session info: version, auth status (Authenticated / Unauthenticated 60 req/hr), and `Wildcard enabled`
+- Gitea `fetch_readme()` tries README filename variants in parallel (`ThreadPoolExecutor`)
+- `cli.py` formatter duplication removed — `format_velocity` / `format_repo` / `format_forge_repo` / `format_forge_user` now live in `display/plain.py` and are re-exported by `cli.py`; `cli.py` gained an `__all__`
+- Root `forges/` and `rich_display.py` shims emit `DeprecationWarning` on import
+- CI: `ruff check` lint step added; `nltk` installed in CI (wildcard path now exercised); coverage restored for the root shims
+- `pyproject.toml`: new `wildcard` extra (`nltk`); `ruff` added to `dev` extra
+- `requirements.txt` reconciled with `pyproject.toml` extras
+- Tests: token-deprecation test now invokes the real `cli.main()` (was a tautology); `SearchQuery` tests assert params reached `get_json`; new regression tests for B1/B5/B11/mutual-exclusion (259 total)
+
+### Repository hygiene
+- `v3.2.0` tag re-pointed at the mainline commit (was on an unreachable PR-branch tip)
+- `v1.9.0` tag re-pointed at `cd01c4c` (the `--bool-query` wiring commit; was mistakenly on the v1.8.0 test commit)
+- Tags added for v1.0.0–v3.0.0 (previously only v3.0.1+ existed)
+- 45 redundant `sentinel/*` / `security/*` / `jules/*` remote branches deleted (all four fix themes already merged into main)
+
+### Documentation
+- `CHANGELOG.md` rewritten: corrected the v1.0.0 section (it had folded v1.1–v1.6 features into v1.0.0 and omitted the v1.3/v1.4/v1.6/v2.2 headings); documented the v3.0.0 breaking changes (dropped `-t`/`-k`/`-s` aliases, `--devs`, session header, `--ai-filter` shape change)
+- `README.en.md` / `README.de.md`: `--token` deprecation propagated; dead `python daily_github_pulse.py` reference in the German README replaced with the console script
+- `README.md`: test table updated (250+, `test_stage2_api.py` row added)
+
+---
+
 ## [3.2.0] — 2026-09-11
 
 ### Added
@@ -13,34 +57,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **HTTP helpers** (`core/http.py`): session factory, JSON access, `RateLimitError` / `HttpError`
 - **Snapshot pruning**: `prune_snapshots()` with age and entry-count caps; `save_snapshots(..., prune=True)`
 - Forge clients accept optional `query=` (preferred) while legacy kwargs still work
-- **Per-term `in:` scope** in `build_keyword_qualifier()` — each keyword now carries its own field restriction (GitHub binds `in:` to the immediately-preceding term)
-- **Wildcard-safe quoting** — terms containing parentheses (e.g. NLTK expansions) are no longer double-quoted into literal phrases
 
 ### Changed
-- CLI token flags (`--token`, `--gitlab-token`, `--gitea-token`) are now **hidden from `--help`** (`argparse.SUPPRESS`) and emit a stderr `WARNING:` line in addition to `DeprecationWarning`
+- CLI token flags (`--token`, `--gitlab-token`, `--gitea-token`) emit `DeprecationWarning` and prefer env vars (process-listing leak risk)
 - CLI persists snapshots with prune enabled after successful runs
 - Forge clients use a shared session + timeout via `get_json()`
-- `SearchQuery.since_date` now uses UTC (was local `date.today()`)
-- `PERIOD_DAYS` is frozen via `MappingProxyType`
-- `star_delta()` tolerates snapshot entries missing the `"stars"` key (returns `None` instead of `KeyError`)
-- `_print_repo_plain()` (no-Rich fallback) handles `ForgeRepo` objects in addition to dicts
-- `fetch_readme_snippet()` dispatches to the correct forge client's `fetch_readme()` when the repo is non-GitHub (previously GitHub-only)
-- Bitbucket `BitbucketClient.__init__` now honours the `token` parameter as an app-password override
-- GitLab `search_repos` uses `last_activity_after` (was `updated_after`, which GitLab ignores)
-- GitLab / Gitea / Bitbucket search failures now log a stderr warning before returning `{}` (previously silent)
 
 ### Security
 - Tokens should live in `.env` / environment, not argv
-- Deprecated token flags hidden from `--help` output
-
-### Fixed
-- **B1**: `--wildcard` now produces working boolean OR queries (was literal-phrase search)
-- **B2**: multi-keyword `--keywords` / `--bool-query` now scope every term with `in:` (was last-term-only)
-- **B5**: `BitbucketClient(token=…)` no longer silently discards the token
-- **B6**: GitLab date filter actually works (`last_activity_after`)
-- **B7**: non-GitHub forge errors are no longer silently swallowed
-- **B11**: no-Rich fallback no longer crashes on `ForgeRepo`
-- **B12**: AI filter README snippets now work for GitLab/Gitea/Bitbucket repos
 
 ---
 
