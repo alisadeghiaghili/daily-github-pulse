@@ -33,6 +33,9 @@ jobs:
       - name: Lint with ruff
         run: ruff check src/ tests/
 
+      - name: Type-check with mypy
+        run: mypy src/ --ignore-missing-imports
+
       - name: Run tests
         run: |
           pytest tests/ -v --tb=short \
@@ -40,6 +43,7 @@ jobs:
             --cov=github_repo_of_the_day \
             --cov=rich_display \
             --cov=forges \
+            --cov-fail-under=68 \
             --cov-report=term-missing
 
   notify:
