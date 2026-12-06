@@ -85,6 +85,8 @@ daily-github-pulse -l go -o csv -f results.csv
 daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "inference server آماده production"
 ```
 
+> **نکته درباره خروجی CSV:** برای جلوگیری از CSV injection (formula injection)، هر سلول متنی که با `=` یا `+` یا `-` یا `@` شروع شود در خروجی با `'` پیشوند داده می‌شود. اگر CSV را برنامه‌وار مصرف می‌کنید، این پیشوند را حذف کنید.
+
 ---
 
 ## چرا این ابزار؟

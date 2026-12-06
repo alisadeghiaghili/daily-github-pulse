@@ -80,6 +80,8 @@ daily-github-pulse -l go -o csv -f results.csv
 daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "production-ready LLM inference servers"
 ```
 
+> **CSV output note:** To prevent CSV formula injection, string cells beginning with `=`, `+`, `-`, or `@` are prefixed with `'` in the output. Strip this prefix if you consume the CSV programmatically.
+
 ---
 
 ## Why This Tool?

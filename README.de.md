@@ -72,6 +72,8 @@ daily-github-pulse -l go -o csv -f ergebnisse.csv
 daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "produktionsreife LLM-Inference-Server"
 ```
 
+> **Hinweis zur CSV-Ausgabe:** Zur Verhinderung von CSV-Formelinjection werden Textzellen, die mit `=`, `+`, `-` oder `@` beginnen, in der Ausgabe mit `'` vorangestellt. Entferne dieses Präfix, wenn du die CSV programmatisch verarbeitest.
+
 ---
 
 ## Warum dieses Tool?

@@ -6,6 +6,27 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.2] — 2026-12-06
+
+### Added
+- **Client-side boolean filtering for GitLab, Gitea and Bitbucket** — these forges' APIs have no qualifier support, so `--keywords` / `--keyword-op` / `--keyword-not` / `--bool-query` were previously *silently ignored* there (results were presented as if filtered). New `core/boolean.py` matchers (`evaluate_bool_node`, `matches_query_list`, `repo_matches_query`) enforce the same semantics locally against name+description. Wildcard-expanded groups are parsed as sub-expressions; a `readme` scope cannot be honoured client-side and is documented as name+description.
+- **`mypy` type-check step in CI** (`mypy src/ --ignore-missing-imports`) — all 49 pre-existing type errors fixed (console-None guards, `SearchQuery | None` Liskov-compatible override, Anthropic content-block union, `dict[str, Any]` params, `list[Any]` row cells). `mypy>=1.10` added to the `dev` extra.
+- **Coverage gate**: CI fails under 68% coverage (`--cov-fail-under=68`; current level ≈73%).
+- 33 new tests (292 total): matcher units, per-forge filtering integration, CLI `SearchQuery` wiring, `-n 0` / `-d 0` validation.
+
+### Changed
+- **CLI now builds one validated `SearchQuery` per run** and passes `query=` to forge clients (the preferred path since v3.2.0 was previously unused by the CLI). Invalid `--top` / `--days` now fail with a clean CLI error (exit 2) instead of producing a silently wrong query. `search_multi_forge()` gained an optional `query=` parameter; legacy kwargs still work for external callers.
+- Wildcard-expanded groups (containing parentheses) are stripped from the server-side `search`/`q` param on GitLab/Gitea/Bitbucket — sending them literally would match nothing; the client-side filter enforces semantics instead.
+- GitLab iterates the full fetched candidate pool (2×top_n) instead of the first top_n, so client-side filtering can still fill categories.
+- `--search-in` help restores the "readme is significantly slower" note and documents that GitLab/Gitea/Bitbucket match name+description only.
+- `print_developer_table()` no-Rich fallback uses `format_forge_user()` for `ForgeUser` objects (was a one-liner that mypy could not type-narrow); signature widened to `list[Any]`.
+- `ForgeClient` base gained an `__init__(token=None, **kwargs)` contract so the `get_forge()` factory is type-safe.
+
+### Documentation
+- READMEs (fa/en/de): CSV formula-injection note — cells starting with `= + - @` are prefixed with `'`; strip it when consuming programmatically.
+
+---
+
 ## [3.2.1] — 2026-12-06
 
 Code-review remediation round (see `REVIEW-2026-11-29.md`). All fixes
