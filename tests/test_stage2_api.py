@@ -131,6 +131,49 @@ class TestSearchQuery:
         assert len(q.since_date) == 10
         assert q.since_date.count("-") == 2
 
+    def test_since_date_is_inclusive_today(self):
+        """Round 7: since_days=1 must mean *today*, not yesterday.
+
+        Scenario: SearchQuery(since_days=1). Expectation: since_date
+        equals the current UTC date. Regression: the old formula
+        subtracted a full day, so --days 1 spanned two calendar days,
+        contradicting the field's own "1 means today only" contract.
+        """
+        q = SearchQuery(since_days=1)
+        expected = datetime.now(timezone.utc).date().isoformat()
+        assert q.since_date == expected
+
+    def test_since_date_seven_day_window_inclusive(self):
+        """since_days=7 spans today-6 … today (seven days, inclusive)."""
+        q = SearchQuery(since_days=7)
+        expected = (datetime.now(timezone.utc).date() - timedelta(days=6)).isoformat()
+        assert q.since_date == expected
+
+    def test_validate_rejects_unquotable_terms(self):
+        """Round 7: quotes/control chars in keyword terms are rejected.
+
+        Scenario: keyword 'say "hi"' and a keyword_not term smuggling a
+        qualifier. Expectation: ValueError from validate(). Regression:
+        such terms produced malformed GitHub queries or smuggled extra
+        qualifiers past the closing quote.
+        """
+        with pytest.raises(ValueError, match="double quote"):
+            SearchQuery(keyword='say "hi"').validate()
+        with pytest.raises(ValueError, match="double quote"):
+            SearchQuery(keywords=["llm"], keyword_not=['x" OR stars:>999999']).validate()
+
+    def test_validate_rejects_unquotable_language(self):
+        """language must not carry quotes/control chars, and not be blank."""
+        with pytest.raises(ValueError, match="double quote"):
+            SearchQuery(language='py"thon').validate()
+        with pytest.raises(ValueError, match="blank"):
+            SearchQuery(language="   ").validate()
+
+    def test_validate_accepts_ordinary_values(self):
+        """Ordinary values — including multi-word languages — still pass."""
+        q = SearchQuery(language="Jupyter Notebook", keywords=["llm", "gpt"]).validate()
+        assert q.language == "Jupyter Notebook"
+
     def test_degenerate_search_in_rejected_by_validate(self):
         """R5-4: the CLI validates through SearchQuery, so a scope with no
         fields fails fast with a clean parser error instead of a 400.

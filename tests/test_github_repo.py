@@ -2453,3 +2453,67 @@ class TestRepoMatchesQuery:
         """
         q = SearchQuery(keyword="anything")
         assert repo_matches_query(_fake_repo("x/y", None), q) is False
+
+
+# ─────────────────────────────────────────────
+# Round 7 — boolean/parser hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7BooleanHardening:
+    """Regressions for the round-7 boolean hardening pass.
+
+    Pins: unbalanced quotes are rejected instead of silently
+    normalised; ``evaluate_bool_node`` rejects unknown operators instead
+    of falling through to OR semantics; empty-child BoolNodes evaluate
+    to the identity element; ``BoolNode`` instances are hashable
+    (children coerced to a tuple); and unquotable keyword terms are
+    rejected by ``build_keyword_qualifier`` instead of producing a
+    malformed (or qualifier-smuggled) GitHub ``q``.
+    """
+
+    def test_unbalanced_quote_rejected(self):
+        """A stray double quote is an error, not a silent normalisation.
+
+        Scenario: parse('"a""'). Expectation: ValueError matching
+        "unbalanced double quote". Regression: the old tokenizer skipped
+        lone quotes and strip('"') ate duplicated ones, accepting
+        malformed expressions.
+        """
+        with pytest.raises(ValueError, match="unbalanced double quote"):
+            m.parse_boolean_query('"a""')
+
+    def test_balanced_phrase_still_parses(self):
+        """A well-formed quoted phrase keeps parsing to its inner text."""
+        node = m.parse_boolean_query('"hello world"')
+        assert node.value == "hello world"
+        assert node.negated is False
+
+    def test_evaluate_unknown_operator_raises(self):
+        """Unknown BoolNode operators raise instead of falling through to OR."""
+        node = m.BoolNode(op="XOR", children=[m.Term(value="a")])
+        with pytest.raises(ValueError, match="unknown boolean operator"):
+            evaluate_bool_node(node, "a")
+
+    def test_evaluate_empty_children_identity(self):
+        """Empty child lists evaluate to AND→True, OR→False identities."""
+        assert evaluate_bool_node(m.BoolNode(op="AND", children=[]), "x") is True
+        assert evaluate_bool_node(m.BoolNode(op="OR", children=[]), "x") is False
+
+    def test_bool_node_hashable_and_tuple_children(self):
+        """BoolNode is hashable and compares across list/tuple children."""
+        a = m.BoolNode(op="AND", children=[m.Term(value="a"), m.Term(value="b")])
+        b = m.BoolNode(op="AND", children=(m.Term(value="a"), m.Term(value="b")))
+        assert isinstance(a.children, tuple)
+        assert a == b
+        assert hash(a) == hash(b)
+        assert len({a, b}) == 1
+
+    def test_qualifier_rejects_unquotable_keyword(self):
+        """A keyword containing a double quote cannot build a valid qualifier."""
+        with pytest.raises(ValueError, match="double quote"):
+            m.build_keyword_qualifier(['say "hi"'])
+
+    def test_qualifier_rejects_unquotable_exclusion(self):
+        """Exclusion terms are checked too — no qualifier smuggling."""
+        with pytest.raises(ValueError, match="double quote"):
+            m.build_keyword_qualifier(["llm"], keyword_not=['x" OR stars:>999999'])

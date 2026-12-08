@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Union
+from typing import Sequence, Union
 
 VALID_SEARCH_IN = {"name", "description", "readme"}
 VALID_KEYWORD_OPS = {"AND", "OR"}
@@ -76,6 +76,11 @@ class BoolNode:
     (``AND`` or ``OR``); mixing them at one level requires
     parentheses.
 
+    ``children`` is coerced to a ``tuple`` in ``__post_init__``, so —
+    like :class:`Term` — instances are frozen, value-comparable, and
+    **hashable** (a ``list`` field would make ``frozen=True`` instances
+    unhashable at runtime, contradicting the set/dict claim below).
+
     Attributes:
         op:       The boolean operator: ``"AND"`` or ``"OR"``.
         children: Two or more child nodes, each a ``Term`` or ``BoolNode``.
@@ -87,17 +92,52 @@ class BoolNode:
     op: str
     """The boolean operator: ``"AND"`` or ``"OR"``."""
 
-    children: list[Union["Term", "BoolNode"]] = field(default_factory=list)
-    """Two or more child nodes, each a ``Term`` or ``BoolNode``."""
+    children: Sequence[Union["Term", "BoolNode"]] = field(default_factory=tuple)
+    """Two or more child nodes, each a ``Term`` or ``BoolNode``; stored as a tuple."""
+
+    def __post_init__(self) -> None:
+        """Coerce *children* to a tuple so the frozen node stays hashable."""
+        if not isinstance(self.children, tuple):
+            object.__setattr__(self, "children", tuple(self.children))
 
 
 _TOKEN_RE = re.compile(
     r'"[^"]*"'
     r"|\("
     r"|\)"
-    r'|[^\s()"]+',
+    r'|[^\s()"]+'
+    r'|"',
     re.IGNORECASE,
 )
+
+# Characters that cannot be embedded in a GitHub search-query phrase:
+# a double quote would close the phrase early, control characters would
+# break the single-line ``q`` parameter.
+_UNQUOTABLE_RE = re.compile(r'["\r\n\t]')
+
+
+def validate_term(term: str, label: str = "keyword") -> None:
+    """Reject terms that cannot be quoted in a GitHub search query.
+
+    Used by :class:`~daily_github_pulse.core.query.SearchQuery` validation
+    and :func:`build_keyword_qualifier` so a term containing ``"`` or a
+    control character fails with a clear error instead of producing a
+    malformed ``q`` (or smuggling extra qualifiers past the quotes).
+
+    Args:
+        term: The raw term to check.
+        label: Field name used in the error message (``"keyword"``,
+            ``"keywords"``, ``"keyword_not"``).
+
+    Raises:
+        ValueError: If *term* contains a double quote or a ``\\r``,
+            ``\\n``, or ``\\t`` character.
+    """
+    if _UNQUOTABLE_RE.search(term):
+        raise ValueError(
+            f"{label} term {term!r} contains a double quote or control "
+            "character — it cannot be embedded in a GitHub search query."
+        )
 
 
 def _tokenise(expr: str) -> list[str]:
@@ -185,6 +225,15 @@ def _parse_expr(
         tok = tokens[pos]
         upper = tok.upper()
 
+        if tok == '"':
+            # A lone double quote never matches the quoted-string
+            # alternative, so it means an unbalanced quote in the source
+            # expression — reject instead of silently dropping it (the
+            # tokenizer used to skip lone quotes entirely).
+            raise ValueError(
+                f"parse_boolean_query: unbalanced double quote at position {pos}."
+            )
+
         if tok == ")":
             if not inside_group:
                 raise ValueError(
@@ -247,7 +296,13 @@ def _parse_expr(
                 child = _negate_node(child)
             children.append(child)
         else:
-            value = tok.strip('"')
+            # Strip exactly one surrounding pair of quotes (str('"') would
+            # also eat duplicated quotes from malformed input like '"a""').
+            value = (
+                tok[1:-1]
+                if len(tok) >= 2 and tok.startswith('"') and tok.endswith('"')
+                else tok
+            )
             children.append(Term(value=value, negated=negated))
             pos += 1
 
@@ -295,10 +350,11 @@ def parse_boolean_query(expr: str) -> Union[Term, BoolNode]:
 
     Raises:
         ValueError: If *expr* is empty/blank, parentheses are
-            unbalanced, an operator is missing or dangling, operators
-            are mixed at one level, ``NOT`` has no operand, or an
-            unexpected token remains after parsing. All messages are
-            prefixed with ``parse_boolean_query:``.
+            unbalanced, a double quote is unbalanced, an operator is
+            missing or dangling, operators are mixed at one level,
+            ``NOT`` has no operand, or an unexpected token remains
+            after parsing. All messages are prefixed with
+            ``parse_boolean_query:``.
 
     Examples:
         node = parse_boolean_query("LLM")
@@ -400,8 +456,10 @@ def build_keyword_qualifier(
 
     Raises:
         ValueError: If *search_in* contains no fields or invalid tokens
-            (:func:`_validate_search_in`), or (list path only) if
-            *keyword_op* is not ``AND``/``OR``.
+            (:func:`_validate_search_in`), if (list path only)
+            *keyword_op* is not ``AND``/``OR``, or if a keyword /
+            ``keyword_not`` term contains a double quote or control
+            character (:func:`validate_term`).
 
     Examples:
         build_keyword_qualifier(["llm"])
@@ -435,6 +493,11 @@ def build_keyword_qualifier(
         )
 
     clean = [kw.strip() for kw in keywords if kw.strip()]
+    for kw in clean:
+        # A raw ``"`` inside a term would close the phrase early and
+        # could smuggle extra qualifiers into the query — reject loudly
+        # instead of emitting a malformed ``q`` (round 7).
+        validate_term(kw, "keyword")
     if not clean:
         return ""
 
@@ -455,6 +518,7 @@ def build_keyword_qualifier(
     for term in keyword_not:
         t = term.strip()
         if t:
+            validate_term(t, "keyword_not")
             result += f' NOT "{t}"'
 
     return result
@@ -528,7 +592,12 @@ def evaluate_bool_node(node: Union[Term, BoolNode], text_lower: str) -> bool:
 
     Terms match as case-insensitive substrings.  Negated terms invert the
     match.  ``BoolNode`` children are combined with ``all()`` for AND
-    and ``any()`` for OR.  This is the client-side engine used by the
+    and ``any()`` for OR; an unknown operator raises ``ValueError``
+    instead of silently falling through to OR semantics (mirroring
+    :func:`matches_query_list`, which rejects invalid ops too).  An empty
+    child list evaluates to the identity element — ``True`` for AND,
+    ``False`` for OR (the parser never produces one; this only matters
+    for hand-built nodes).  This is the client-side engine used by the
     forges that lack native qualifier support.
 
     Args:
@@ -538,6 +607,10 @@ def evaluate_bool_node(node: Union[Term, BoolNode], text_lower: str) -> bool:
 
     Returns:
         True when the text satisfies the expression.
+
+    Raises:
+        ValueError: If a ``BoolNode`` carries an operator other than
+            ``"AND"`` / ``"OR"``.
     """
     if isinstance(node, Term):
         found = node.value.lower() in text_lower
@@ -545,7 +618,12 @@ def evaluate_bool_node(node: Union[Term, BoolNode], text_lower: str) -> bool:
     results = [evaluate_bool_node(child, text_lower) for child in node.children]
     if node.op == "AND":
         return all(results)
-    return any(results)
+    if node.op == "OR":
+        return any(results)
+    raise ValueError(
+        f"evaluate_bool_node: unknown boolean operator '{node.op}'. "
+        f"Valid options: {sorted(VALID_KEYWORD_OPS)}"
+    )
 
 
 def _keyword_expression_matches(kw: str, text_lower: str) -> bool:
@@ -736,9 +814,16 @@ def _load_wordlist() -> set[str] | None:
     been downloaded, so on first use the function downloads it quietly
     — a network access during the first wildcard expansion.
 
+    Any failure to provide the corpus — NLTK missing, download failing
+    (offline, disk error), or the corpus still unreadable afterwards —
+    returns ``None`` so wildcard expansion degrades to literal terms and
+    the CLI can warn about it, instead of crashing the run with a
+    traceback (round 7 completed R6-7's missing-nltk case with the
+    download-failure case).
+
     Returns:
-        Set of lower-cased English words, or ``None`` when NLTK is not
-        installed (``ImportError``); callers then degrade to returning
+        Set of lower-cased English words, or ``None`` when the corpus is
+        unavailable for any reason; callers then degrade to returning
         wildcard terms unchanged.
     """
     try:
@@ -748,8 +833,11 @@ def _load_wordlist() -> set[str] | None:
         try:
             return set(w.lower() for w in nltk_words.words())
         except LookupError:
-            nltk.download("words", quiet=True)
-            return set(w.lower() for w in nltk_words.words())
+            try:
+                nltk.download("words", quiet=True)
+                return set(w.lower() for w in nltk_words.words())
+            except Exception:  # offline / disk / corrupt corpus: degrade
+                return None
     except ImportError:
         return None
 

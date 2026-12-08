@@ -52,7 +52,8 @@ class SearchQuery:
     """Programming language filter (e.g. ``"python"``), or ``None``."""
 
     since_days: int = 1
-    """Look-back window in days; ``1`` means today only."""
+    """Look-back window in days, counting today inclusively; ``1`` means
+    today only, ``7`` the past seven days including today."""
 
     top_n: int = 10
     """Maximum results per category."""
@@ -130,10 +131,15 @@ class SearchQuery:
 
     @property
     def since_date(self) -> str:
-        """ISO calendar date for ``today - since_days`` (UTC).
+        """ISO calendar date for the start of the look-back window (UTC).
 
-        Computed at access time from the current UTC date, so the
-        value shifts as days pass; ``datetime`` is imported lazily
+        The window is **inclusive**: *since_days* counts today as its
+        last day, so ``since_days=1`` yields today (``created:>=<today>``
+        matches today only) and ``since_days=7`` spans the past seven
+        days including today. Previously ``today - since_days`` made
+        ``--days 1`` span two calendar days, contradicting the field's
+        own contract. Computed at access time from the current UTC date,
+        so the value shifts as days pass; ``datetime`` is imported lazily
         inside the property body.
 
         Returns:
@@ -142,7 +148,7 @@ class SearchQuery:
         from datetime import datetime, timezone
 
         today_utc = datetime.now(timezone.utc).date()
-        return (today_utc - timedelta(days=self.since_days)).isoformat()
+        return (today_utc - timedelta(days=self.since_days - 1)).isoformat()
 
     def validate(self) -> "SearchQuery":
         """
@@ -158,6 +164,10 @@ class SearchQuery:
         #. ``search_in`` must name only valid fields (delegated to
            :func:`daily_github_pulse.core.boolean._validate_search_in`).
         #. ``top_n`` and ``since_days`` must each be >= 1.
+        #. Keyword, exclusion, and ``language`` values must not contain
+           double quotes or control characters (delegated to
+           :func:`daily_github_pulse.core.boolean.validate_term`), and
+           ``language`` must not be blank.
 
         Returns:
             ``self``, for fluent chaining.
@@ -168,6 +178,7 @@ class SearchQuery:
         from daily_github_pulse.core.boolean import (
             VALID_KEYWORD_OPS,
             _validate_search_in,
+            validate_term,
         )
 
         modes = sum(
@@ -191,6 +202,20 @@ class SearchQuery:
             raise ValueError("top_n must be >= 1")
         if self.since_days < 1:
             raise ValueError("since_days must be >= 1")
+        # Reject terms that cannot be embedded in a GitHub ``q`` string
+        # (a raw quote closes the phrase early; control characters break
+        # the single-line query) — fail at validation time instead of
+        # producing a malformed or smuggled query (round 7).
+        if self.keyword is not None:
+            validate_term(self.keyword, "keyword")
+        for term in self.keywords or ():
+            validate_term(term, "keywords")
+        for term in self.keyword_not or ():
+            validate_term(term, "keyword_not")
+        if self.language is not None:
+            if not self.language.strip():
+                raise ValueError("language must not be blank")
+            validate_term(self.language, "language")
         return self
 
     def with_language(self, language: str | None) -> "SearchQuery":
