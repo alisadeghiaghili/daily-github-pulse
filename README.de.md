@@ -291,7 +291,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-381 Tests — kein Internetzugang erforderlich (alle APIs vollständig gemockt).
+434 Tests — kein Internetzugang erforderlich (alle APIs vollständig gemockt).
 
 ---
 

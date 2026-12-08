@@ -8,6 +8,133 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Round-7 critical review remediation — a deep-dive pass over the
+round-6-remediated tree (mocked probes, no network). Every finding below
+is fixed with regression tests: **434 tests pass** (was 381), coverage
+**85 %** (gate raised 68 % → 80 %).
+
+### Fixed
+
+- **Rich header polluted stdout**: with rich installed, `-o json | jq`
+  received the panel border instead of JSON. The header is decoration —
+  it now renders on stderr through a dedicated console (rich panel and
+  plain fallback alike); tables stay on stdout.
+- **Rich tables collapsed at 80 columns**: fixed-width columns summed
+  past 112 characters, so Rich squeezed Repository/Developer to zero
+  width in classic terminals and piped output — the primary content
+  vanished. Below 110 columns the tables now drop secondary columns
+  (Forks/Lang/Description for repos, Company/Location/Bio for
+  developers); `#` and `Δ Stars` size to content (rank 1000 no longer
+  truncates).
+- **`--keyword-not` alone was silently dropped on GitHub** — exclusion-only
+  searches have no qualifier form, and the other three forges honoured
+  them client-side. GitHub now applies exclusion-only queries
+  client-side too (same flag, same results, every forge).
+- **OR keyword semantics destroyed on GitLab/Gitea/Bitbucket**: the
+  plain-text `q`/`search` parameter matches ALL words, so space-joined
+  OR terms silently narrowed to AND and single-term matches became
+  unreachable. The three clients now fetch one page per OR term and
+  merge (deduplicated, re-ranked by stars). Candidate page limits rise
+  to the API cap (50/100/50) whenever a client-side filter is active —
+  the small default pool made language filtering return empty although
+  matches existed further down. Pagination is still not followed
+  (documented residual limitation).
+- **Explicit JSON `null` timestamps crashed all three non-GitHub
+  clients**: `r.get(key, "")` yields `None` for a present-but-null key,
+  and the window comparison raised `TypeError` — unhandled after R6-2.
+  All four clients now coerce nulls to `""` and compare the normalised
+  `ForgeRepo` fields; Bitbucket also survives a null `links` object.
+- **GitHub `per_page` was unclamped** (`--top 150` → HTTP 422); it is
+  clamped to 100 like the other clients. `search_developers` skips
+  payloads without a `login` instead of `KeyError`-ing, and its window
+  now uses the UTC inclusive date (was machine-local `date.today()`,
+  disagreeing with the repos path near UTC midnight).
+- **Snapshot history could leak across forges**: the R6-6 bare-key
+  migration fallback stripped *any* forge prefix, so a Codeberg repo
+  could inherit a GitHub repo's star count. The fallback is scoped to
+  `github:` (the bare-key era was GitHub-only) and `daily_velocity`
+  applies it to the elapsed-days lookup too (pre-migration snapshots
+  showed a delta with a blank velocity).
+- **Future-dated snapshots blew up velocity**: a clock-skewed write
+  produced e.g. 432,000 stars/day; `elapsed_days` now returns `None`
+  for future timestamps.
+- **A valid-JSON-but-wrong-shaped snapshot file crashed the run** (a
+  list payload reached `save`/`prune`/`star_delta`, which raised
+  `TypeError`/`AttributeError` — the CLI only caught `OSError`).
+  `load_snapshots` validates the payload shape; the CLI save guard
+  widened to `(OSError, KeyError, TypeError)`.
+- **Unbalanced quotes in `--bool-query` were silently normalised** (the
+  tokenizer skipped lone quotes, `strip('"')` ate duplicates); a lone
+  quote is now a parse error, and stripping removes exactly one pair.
+- **`evaluate_bool_node` fell through to OR semantics for unknown
+  operators**; it raises `ValueError` now (mirroring
+  `matches_query_list`). Empty child lists evaluate to the identity
+  elements (AND→True, OR→False). `BoolNode` children coerce to a
+  tuple, making the frozen nodes hashable as documented.
+- **Keyword terms could smuggle qualifiers into the GitHub `q` string**
+  (a raw `"` closes the phrase early). `SearchQuery.validate` and
+  `build_keyword_qualifier` reject terms — and `language` — containing
+  double quotes or control characters.
+- **`--wildcard` still crashed when the NLTK corpus *download* failed**
+  (R6-7 covered the missing-nltk case only): `_load_wordlist` degrades
+  to `None` on any corpus failure, so the CLI warns and searches
+  literal terms instead of tracebacking with `LookupError`.
+- **`--developers` silently ignored repository-only flags**
+  (`--ai-filter`, `--bool-query`, `--keyword(s)`, `--keyword-not`,
+  `--wildcard`): the branch returned before the filter block ran, so
+  users believed results were filtered when they were not — and
+  `--ai-filter` without `--ai-filter-query` exited 0. These are now
+  rejected with a usage error (exit 2); `--ai-filter-query` without
+  `--ai-filter` is a usage error in both modes.
+- **`--developers` skipped `SearchQuery` validation**: `-n 0 -d -5`
+  searched with `per_page=0` and a future `created:` date, exiting 0.
+  The developers path validates through the same rules (exit 2).
+- **Total multi-forge developer failure exited 0** — the R6-2 bug class
+  resurfaced in the developers path. It now exits 1; an internal
+  detailed helper distinguishes "all forges failed" from "a forge
+  legitimately returned no users" (Bitbucket has no user search).
+- **An unknown `--forge` name tracebacked** (uncaught `ValueError`,
+  exit 1) in single-forge mode; it is now a `parser.error` (exit 2)
+  listing the available forges.
+- **`--token` was silently dropped** when github was not among the
+  selected forges; it now warns that it is being ignored.
+- **`--wildcard` was a silent no-op without `--keywords` terms** (e.g.
+  with `--keyword` or `--bool-query`); it now says there is nothing to
+  expand.
+- **`--clear-snapshots` tracebacked on a locked/unwritable snapshot
+  file**; it exits 1 with a clean message.
+- **Export row builders disagreed**: legacy dict rows kept full
+  descriptions while forge rows truncated to 200 chars (now both 200);
+  `ForgeUser.company` is whitespace-stripped before the leading `@` is
+  removed (matches the dict builder); null timestamps coerce to `""`.
+
+### Changed
+
+- **`SearchQuery.since_date` is an inclusive window**: `--days 1` means
+  *today* (was: yesterday — spanning two calendar days and contradicting
+  the field's own contract); `--days 7` spans today−6 … today. Applies
+  to the GitHub qualifiers, the GitLab `last_activity_after` window, and
+  every client-side bucket comparison.
+- **Python 3.9 support dropped** (end-of-life October 2025):
+  `requires-python >=3.10`, the 3.9 CI job removed, ruff target py310,
+  README badges updated. No source changes were needed — the codebase
+  already avoided 3.10+ syntax.
+- `--search-in` help no longer claims non-GitHub forges "match name and
+  description only": a readme-only scope cannot be honoured
+  client-side and matches everything.
+- The four hand-repeated `f"{gitea_url}/api/v1"` client constructions
+  are deduplicated into one helper (`_gitea_client_kwargs`).
+
+### CI / tests
+
+- Telegram notification payload is URL-encoded (`--data-urlencode` —
+  raw `-d` corrupted multi-line messages and branch names with spaces
+  or `&`).
+- Coverage gate raised 68 % → 80 % (the tree measures 85 %).
+- 53 new regression tests across display, boolean/query, the four forge
+  suites, export, velocity, and CLI wiring; total 434 (was 381);
+  ruff + mypy clean.
+
 Round-6 review remediation ([REVIEW-2026-12-08.md](REVIEW-2026-12-08.md));
 findings R6-1 … R6-11 all addressed.
 

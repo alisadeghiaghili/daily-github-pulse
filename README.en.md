@@ -318,7 +318,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-**381 tests** — no network access required (all APIs fully mocked).
+**434 tests** — no network access required (all APIs fully mocked).
 
 | Test file | Coverage |
 |---|---|
