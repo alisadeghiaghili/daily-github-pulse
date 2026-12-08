@@ -1078,7 +1078,11 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if not args.no_snapshot:
         try:
             save_snapshots(repos_by_category, prune=True)
-        except OSError as exc:
+        except (OSError, KeyError, TypeError) as exc:
+            # KeyError: a legacy dict payload missing full_name /
+            # stargazers_count; TypeError: a non-serialisable star count.
+            # Snapshot persistence is best effort — never crash the run
+            # over it (round 7 widened this from OSError alone).
             print(f"  ⚠  Could not save snapshots: {exc}", file=sys.stderr)
 
 

@@ -7,9 +7,11 @@ report how many stars a repository gained (:func:`star_delta`) and
 its time-normalised growth rate (:func:`daily_velocity`). Writes are
 atomic (temp file + ``os.replace``) because a corrupted snapshot file
 would silently reset every user's velocity history —
-:func:`load_snapshots` treats unreadable files as empty. Snapshot
-keys are ``forge:full_name`` so GitHub, GitLab, Gitea, and Bitbucket
-entries share one key space.
+:func:`load_snapshots` treats unreadable files as empty, and validates
+the payload shape on read (non-object payloads and corrupt entries are
+treated as missing). Snapshot keys are ``forge:full_name`` so GitHub,
+GitLab, Gitea, and Bitbucket entries share one key space; the legacy
+bare-key migration fallback is scoped to ``github:`` only.
 
 Key public exports: :data:`SNAPSHOT_DIR`, :data:`SNAPSHOT_FILE`,
 :func:`load_snapshots`, :func:`save_snapshots`, :func:`prune_snapshots`,
@@ -70,17 +72,24 @@ def load_snapshots(path: Path | None = None) -> dict:
         or an ``OSError`` while reading).
 
     Notes:
-        The return value is whatever the file contains: a valid-JSON
-        non-dict payload (e.g. a list) is returned as-is and may break
-        downstream ``.get``/``.items`` callers.
+        The payload shape is validated on read (round 7): a valid-JSON
+        non-object payload (e.g. a list) used to be returned as-is and
+        crashed downstream ``.get``/``.items`` callers with an
+        ``AttributeError``/``TypeError``; it now yields ``{}``. Entries
+        whose value is not an object are dropped — a corrupt entry is
+        unreadable by every consumer, and keeping it would crash them
+        all (the CLI's save path only catches ``OSError``).
     """
     target = path or SNAPSHOT_FILE
     if not target.exists():
         return {}
     try:
-        return json.loads(target.read_text(encoding="utf-8"))
+        data = json.loads(target.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
 
 
 def save_snapshots(
@@ -248,10 +257,11 @@ def star_delta(repo: Any, snapshots: dict) -> int | None:
 
     Resolves the repo's snapshot key (see
     :func:`_repo_star_key_and_count`), looks up the previous entry,
-    and returns ``current_stars - previous_stars``. For ``forge:``-
-    prefixed keys with no entry, a bare ``full_name`` key is tried as
-    a one-cycle migration fallback for snapshots written before the
-    ``forge:`` prefix existed.
+    and returns ``current_stars - previous_stars``. For ``github:``
+    keys with no entry, a bare ``full_name`` key is tried as a one-cycle
+    migration fallback for snapshots written before the ``forge:``
+    prefix existed — scoped to GitHub because the bare-key era was
+    GitHub-only, so other forges never read a GitHub repo's history.
 
     Args:
         repo:      Repo dict from an API, or ``ForgeRepo``.
@@ -267,9 +277,13 @@ def star_delta(repo: Any, snapshots: dict) -> int | None:
         return None
     name, stars = resolved
     prev = snapshots.get(name)
-    if prev is None and ":" in name:
+    if prev is None and name.startswith("github:"):
         # Snapshots written before the ``forge:`` key prefix existed used
-        # bare ``full_name``; keep them readable for one migration cycle.
+        # bare ``full_name``. That era was GitHub-only (the legacy dict
+        # payload path), so the fallback is scoped to ``github:`` — an
+        # unscoped fallback let any forge read another forge's history
+        # (a Codeberg repo inheriting a GitHub repo's star count, round
+        # 7). Kept readable for one migration cycle.
         prev = snapshots.get(name.split(":", 1)[1])
     if prev is None:
         return None
@@ -287,7 +301,10 @@ def elapsed_days(snapshots: dict, full_name: str) -> float | None:
     the timestamp is naive, and divides the seconds until now by
     86400. The result is floored at ``1/86400`` (one second, in days)
     so velocity division can never divide by zero or explode on
-    just-saved entries.
+    just-saved entries. A **future**-dated entry (clock skew or
+    hand-edit) returns ``None`` instead of a near-zero elapsed time
+    that would blow the velocity up to an absurd stars/day figure
+    (round 7).
 
     Args:
         snapshots:  Loaded snapshot data.
@@ -295,8 +312,9 @@ def elapsed_days(snapshots: dict, full_name: str) -> float | None:
 
     Returns:
         Fractional days elapsed, or ``None`` when the key is missing,
-        ``saved_at`` is absent/empty, or the timestamp cannot be
-        parsed (a non-string value surfaces as ``TypeError``).
+        ``saved_at`` is absent/empty, the timestamp cannot be parsed
+        (a non-string value surfaces as ``TypeError``), or the timestamp
+        lies in the future.
 
     Examples:
         elapsed_days(snapshots, "github:owner/repo")  # e.g. 0.5
@@ -313,6 +331,8 @@ def elapsed_days(snapshots: dict, full_name: str) -> float | None:
             saved_dt = saved_dt.replace(tzinfo=timezone.utc)
         now = datetime.now(timezone.utc)
         delta_seconds = (now - saved_dt).total_seconds()
+        if delta_seconds < 0:
+            return None  # future-dated snapshot — velocity is meaningless
         return max(delta_seconds / 86400, 1 / 86400)
     except (ValueError, TypeError):
         return None
@@ -346,6 +366,12 @@ def daily_velocity(repo: Any, snapshots: dict) -> float | None:
     name, _ = resolved
 
     days = elapsed_days(snapshots, name)
+    if days is None and name.startswith("github:"):
+        # Mirror star_delta's legacy bare-key fallback, scoped to
+        # GitHub: pre-migration snapshots produced a delta but a blank
+        # velocity, because only the delta path knew the old key (round
+        # 7). The snapshot is at most one migration cycle old here.
+        days = elapsed_days(snapshots, name.split(":", 1)[1])
     if days is None:
         return None
     return round(delta / days, 1)

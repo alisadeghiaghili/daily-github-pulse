@@ -2517,3 +2517,101 @@ class TestRound7BooleanHardening:
         """Exclusion terms are checked too — no qualifier smuggling."""
         with pytest.raises(ValueError, match="double quote"):
             m.build_keyword_qualifier(["llm"], keyword_not=['x" OR stars:>999999'])
+
+
+# ─────────────────────────────────────────────
+# Round 7 — velocity hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7VelocityHardening:
+    """Payload-shape validation, forge-scoped fallback, clock-skew guard."""
+
+    @staticmethod
+    def _repo(forge: str, full_name: str, stars: int):
+        """Build a minimal ForgeRepo for velocity math tests."""
+        from daily_github_pulse.forges.base import ForgeRepo
+
+        return ForgeRepo(
+            forge=forge, id="1", full_name=full_name, stars=stars,
+            forks=0, language=None, description=None,
+            created_at="2025-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+            url=f"https://example.com/{full_name}",
+        )
+
+    def test_load_snapshots_rejects_non_object_payload(self, tmp_path):
+        """A valid-JSON list payload yields {} instead of crashing readers.
+
+        Scenario: snapshots.json contains "[1, 2, 3]". Expectation:
+        load_snapshots returns {} (save/prune/star_delta would otherwise
+        crash with TypeError/AttributeError — the CLI only caught
+        OSError). Regression: round-6 made writes atomic but left the
+        read side unvalidated.
+        """
+        from daily_github_pulse.core.velocity import load_snapshots
+
+        p = tmp_path / "snapshots.json"
+        p.write_text("[1, 2, 3]", encoding="utf-8")
+        assert load_snapshots(p) == {}
+
+    def test_load_snapshots_drops_corrupt_entries(self, tmp_path):
+        """Non-object entries are dropped; object entries survive."""
+        from daily_github_pulse.core.velocity import load_snapshots
+
+        p = tmp_path / "snapshots.json"
+        p.write_text(
+            '{"github:o/r": {"stars": 5, "saved_at": "2026-12-01T00:00:00+00:00"},'
+            ' "bad": 7}',
+            encoding="utf-8",
+        )
+        data = load_snapshots(p)
+        assert list(data) == ["github:o/r"]
+
+    def test_bare_key_fallback_scoped_to_github(self):
+        """A Gitea repo must not inherit a GitHub repo's bare-key history.
+
+        Scenario: legacy bare-key entry "alice/tool" at 10 stars; a
+        Gitea repo and a GitHub repo both named alice/tool. Expectation:
+        the Gitea repo gets no delta (None); the GitHub repo gets 15-10.
+        Regression: the R6-6 fallback stripped any forge prefix, so a
+        Codeberg repo could read a GitHub repo's star history.
+        """
+        from daily_github_pulse.core.velocity import star_delta
+
+        snaps = {"alice/tool": {"stars": 10, "saved_at": _ts(days_ago=1)}}
+        gitea = self._repo("gitea", "alice/tool", 999)
+        github = self._repo("github", "alice/tool", 15)
+        assert star_delta(gitea, snaps) is None
+        assert star_delta(github, snaps) == 5
+
+    def test_daily_velocity_uses_bare_key_fallback(self):
+        """Migrated snapshots produce a velocity, not just a delta.
+
+        Scenario: legacy bare-key entry from 1 day ago. Expectation:
+        daily_velocity is not None (the delta path fell back to the bare
+        key; the elapsed-days path now does too). Regression: exports
+        showed a star_delta with a blank daily_velocity for exactly the
+        pre-migration snapshots the fallback exists to support.
+        """
+        from daily_github_pulse.core.velocity import daily_velocity
+
+        snaps = {"alice/tool": {"stars": 10, "saved_at": _ts(days_ago=1)}}
+        repo = self._repo("github", "alice/tool", 15)
+        velocity = daily_velocity(repo, snaps)
+        assert velocity is not None
+        assert velocity == pytest.approx(5.0, rel=0.5)
+
+    def test_future_snapshot_yields_no_velocity(self):
+        """Clock-skewed future timestamps produce None, not absurd velocity.
+
+        Scenario: saved_at one hour in the future, current stars 15 vs
+        10. Expectation: elapsed_days and daily_velocity are None.
+        Regression: the 1/86400-day floor turned a near-zero elapsed
+        window into 432,000 stars/day.
+        """
+        from daily_github_pulse.core.velocity import daily_velocity, elapsed_days
+
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        snaps = {"github:o/r": {"stars": 10, "saved_at": future}}
+        assert elapsed_days(snaps, "github:o/r") is None
+        assert daily_velocity(self._repo("github", "o/r", 15), snaps) is None
