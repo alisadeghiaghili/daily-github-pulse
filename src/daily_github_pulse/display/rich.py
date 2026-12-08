@@ -24,14 +24,20 @@ Public API
 Module-level state:
   RICH_AVAILABLE: ``True`` when ``rich`` imported successfully, else
                   ``False`` (the module remains importable either way).
-  console:        Shared :class:`rich.console.Console` instance, or
-                  ``None`` when Rich is unavailable.
+  console:        Shared :class:`rich.console.Console` instance (stdout,
+                  for result tables), or ``None`` when Rich is unavailable.
+  header_console: Console writing to **stderr** — the run header is
+                  decoration, kept off stdout so ``-o json | jq`` sees
+                  JSON only. ``None`` when Rich is unavailable.
+  NARROW_TABLE_WIDTH: Terminal width (columns) below which tables drop
+                  secondary columns instead of squeezing primary ones.
 
 Requires: pip install rich
 """
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 try:
@@ -48,6 +54,15 @@ except ImportError:  # pragma: no cover
 
 
 console = Console() if RICH_AVAILABLE else None  # type: ignore[assignment]
+# Decorative output (the run header) goes to stderr so that machine-readable
+# stdout (-o json / -o csv, ``-o json | jq``) stays parseable even when rich
+# is installed.  Tables are the actual result payload and stay on stdout.
+header_console = Console(stderr=True) if RICH_AVAILABLE else None  # type: ignore[assignment]
+
+# Below this many terminal columns the tables drop secondary columns
+# (Forks/Lang/Description for repos, Company/Location/Bio for developers)
+# instead of letting Rich squeeze the primary content columns to zero width.
+NARROW_TABLE_WIDTH = 110
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -208,10 +223,15 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
     Two rendering paths:
 
     * Rich available: a cyan ``DOUBLE_EDGE`` :class:`rich.panel.Panel`
-      containing the markup lines above.
+      containing the markup lines above, rendered to
+      :data:`header_console` (stderr).
     * Rich unavailable: plain ``print`` lines reproducing the same
       information (this restores the v2.x session header, including the
-      ``Wildcard : enabled`` line).
+      ``Wildcard : enabled`` line), also on stderr.
+
+    The header is decoration, not result data: it always goes to
+    **stderr** so ``-o json`` / ``-o csv`` stdout stays machine-readable
+    (``daily-github-pulse -o json | jq`` must see JSON only).
 
     Args:
         since_days: Look-back window in days used for trending search.
@@ -221,10 +241,10 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
                     header (both Rich and plain-text paths).
 
     Returns:
-        ``None`` — output is printed to the terminal (stdout).
+        ``None`` — output is printed to stderr.
 
     Notes:
-        If ``RICH_AVAILABLE`` is true but the shared ``console`` is
+        If ``RICH_AVAILABLE`` is true but ``header_console`` is
         ``None`` (an invariant that should never hold), the function
         returns without printing anything.
 
@@ -238,15 +258,15 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
     day_str = f"{since_days} day{'s' if since_days != 1 else ''}"
 
     if not RICH_AVAILABLE:
-        print(f"\n🔍  {label}  (last {day_str})")
+        print(f"\n🔍  {label}  (last {day_str})", file=sys.stderr)
         auth = "Authenticated" if _os.getenv("GITHUB_TOKEN") else "Unauthenticated (GitHub search: 10 req/min)"
-        print(f"  Auth     : {auth}")
+        print(f"  Auth     : {auth}", file=sys.stderr)
         if wildcard:
-            print("  Wildcard : enabled")
-        print()
+            print("  Wildcard : enabled", file=sys.stderr)
+        print(file=sys.stderr)
         return
 
-    if console is None:  # invariant: RICH_AVAILABLE implies a console
+    if header_console is None:  # invariant: RICH_AVAILABLE implies a console
         return
 
     info_lines = [
@@ -256,8 +276,8 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
         + ("[green]Authenticated[/green]" if _os.getenv("GITHUB_TOKEN") else "[yellow]Unauthenticated (GitHub search: 10 req/min)[/yellow]")
         + ("  ·  [cyan]Wildcard enabled[/cyan]" if wildcard else ""),
     ]
-    console.print()
-    console.print(
+    header_console.print()
+    header_console.print(
         Panel(
             "\n".join(info_lines),
             box=box.DOUBLE_EDGE,
@@ -265,7 +285,7 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
             expand=False,
         )
     )
-    console.print()
+    header_console.print()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -280,6 +300,11 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
     ``Rule`` titled ``CATEGORY  (N results)``. Columns:
 
         #  |  Forge  |  Repository  |  Stars  |  Δ Stars  |  Forks  |  Lang  |  Description
+
+    On terminals narrower than :data:`NARROW_TABLE_WIDTH` (110 columns —
+    the classic 80-column default and piped output) the Forks, Lang and
+    Description columns are omitted so Repository and Δ Stars keep a
+    readable width instead of being squeezed to zero.
 
     The ``Forge`` column is added only when at least one item in the
     category is a :class:`~daily_github_pulse.forges.base.ForgeRepo`;
@@ -352,6 +377,12 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
         # Determine if we have multi-forge repos
         has_forge = any(isinstance(r, _ForgeRepo) for r in repos)
 
+        # Narrow terminals get a reduced column set: fixed-width columns
+        # used to sum past 80 columns and Rich squeezed Repository /
+        # Description to zero width, hiding the actual content. Secondary
+        # columns are dropped below NARROW_TABLE_WIDTH instead.
+        narrow = (console.width or 80) < NARROW_TABLE_WIDTH
+
         table = Table(
             box=box.ROUNDED,
             border_style="grey50",
@@ -360,15 +391,16 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
             expand=True,
         )
 
-        table.add_column("#",           style="dim",          width=3,  justify="right", no_wrap=True)
+        table.add_column("#",           style="dim",          justify="right", no_wrap=True)
         if has_forge:
-            table.add_column("Forge",      style="bold",        width=8,  no_wrap=True)
-        table.add_column("Repository",  style="bold cyan",    min_width=24, no_wrap=False)
+            table.add_column("Forge",      style="bold",        width=9,  no_wrap=True)
+        table.add_column("Repository",  style="bold cyan",    ratio=3 if not narrow else 1, min_width=16, no_wrap=False)
         table.add_column("Stars",        style="bright_white", width=9,  justify="right", no_wrap=True)
-        table.add_column("Δ Stars",      width=18,             justify="right", no_wrap=True)
-        table.add_column("Forks",        style="bright_white", width=8,  justify="right", no_wrap=True)
-        table.add_column("Lang",         width=12,             no_wrap=True)
-        table.add_column("Description",  min_width=30,         no_wrap=False)
+        table.add_column("Δ Stars",      justify="right",     no_wrap=True)
+        if not narrow:
+            table.add_column("Forks",        style="bright_white", width=8,  justify="right", no_wrap=True)
+            table.add_column("Lang",         width=12,             no_wrap=True)
+            table.add_column("Description",  ratio=2, min_width=20, no_wrap=False)
 
         for i, repo in enumerate(repos, start=1):
             if isinstance(repo, _ForgeRepo):
@@ -415,10 +447,13 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
                 repo_text,
                 f"{stars:,}",
                 _star_delta_text(delta, velocity),
-                f"{forks:,}",
-                lang_text,
-                desc,
             ])
+            if not narrow:
+                row.extend([
+                    f"{forks:,}",
+                    lang_text,
+                    desc,
+                ])
             table.add_row(*row)
 
         console.print(table)
@@ -505,6 +540,10 @@ def print_developer_table(developers: list[Any]) -> None:
 
         #  |  Forge  |  Developer  |  Followers  |  Repos  |  Company  |  Location  |  Bio
 
+    On terminals narrower than :data:`NARROW_TABLE_WIDTH` (110 columns)
+    the Company, Location and Bio columns are omitted so the Developer
+    column keeps a readable width.
+
     The ``Forge`` column appears only when at least one item is a
     :class:`~daily_github_pulse.forges.base.ForgeUser`; forge labels use
     the same colour map as :func:`print_repo_table`. The Developer cell
@@ -567,6 +606,11 @@ def print_developer_table(developers: list[Any]) -> None:
     # Determine if we have multi-forge users
     has_forge = any(isinstance(u, _ForgeUser) for u in developers)
 
+    # Narrow terminals get a reduced column set (see print_repo_table):
+    # the fixed-width columns used to sum past 80 columns and squeeze
+    # Developer to zero width.
+    narrow = (console.width or 80) < NARROW_TABLE_WIDTH
+
     table = Table(
         box=box.ROUNDED,
         border_style="grey50",
@@ -575,15 +619,16 @@ def print_developer_table(developers: list[Any]) -> None:
         expand=True,
     )
 
-    table.add_column("#",          style="dim",           width=3,  justify="right", no_wrap=True)
+    table.add_column("#",          style="dim",           justify="right", no_wrap=True)
     if has_forge:
-        table.add_column("Forge",     style="bold",        width=8,  no_wrap=True)
-    table.add_column("Developer",  style="bold green",    min_width=20, no_wrap=False)
+        table.add_column("Forge",     style="bold",        width=9,  no_wrap=True)
+    table.add_column("Developer",  style="bold green",    ratio=2 if not narrow else 1, min_width=14, no_wrap=False)
     table.add_column("Followers",  style="bright_white",  width=10, justify="right", no_wrap=True)
     table.add_column("Repos",      style="bright_white",  width=7,  justify="right", no_wrap=True)
-    table.add_column("Company",    width=18,              no_wrap=True)
-    table.add_column("Location",   width=18,              no_wrap=True)
-    table.add_column("Bio",        min_width=30,          no_wrap=False)
+    if not narrow:
+        table.add_column("Company",    width=16,              no_wrap=True)
+        table.add_column("Location",   width=16,              no_wrap=True)
+        table.add_column("Bio",        ratio=2, min_width=20,  no_wrap=False)
 
     for i, user in enumerate(developers, start=1):
         if isinstance(user, _ForgeUser):
@@ -624,10 +669,13 @@ def print_developer_table(developers: list[Any]) -> None:
             dev_text,
             f"{followers:,}",
             f"{repos_count:,}",
-            company or "—",
-            location,
-            bio,
         ])
+        if not narrow:
+            row.extend([
+                company or "—",
+                location,
+                bio,
+            ])
         table.add_row(*row)
 
     console.print(table)
@@ -666,6 +714,11 @@ def make_ai_filter_progress() -> "Progress | None":
     Notes:
         ``transient=True`` clears the display when the context manager
         exits, so completed progress bars do not clutter the final output.
+
+        The CLI does not currently use this helper: ``apply_ai_filter``
+        reports progress as per-repo ``✓``/``✗`` lines on stderr (which
+        also keeps stdout machine-readable for ``-o json``). The function
+        remains public API for library callers.
     """
     if not RICH_AVAILABLE:
         return None  # type: ignore[return-value]

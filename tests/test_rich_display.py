@@ -825,3 +825,116 @@ class TestNoRichForgeRepoFallback:
         assert "[GITEA]" not in out  # sanity: gitlab label not hardcoded
         assert "group/project" in out
         assert "https://gitlab.com/group/project" in out
+
+# ─────────────────────────────────────────────
+# Round 7: header stream routing + narrow tables
+# ─────────────────────────────────────────────
+
+def _capture_console_width(func, width: int, *args, **kwargs) -> str:
+    """Run a display function against an in-memory console of *width* columns.
+
+    Like :func:`_capture_console` but parameterised on terminal width,
+    so narrow- and wide-table paths can both be pinned.
+    """
+    from rich.console import Console
+
+    buf = io.StringIO()
+    con = Console(file=buf, highlight=False, no_color=True, width=width)
+    original = rd.console
+    rd.console = con
+    try:
+        func(*args, **kwargs)
+    finally:
+        rd.console = original
+    return buf.getvalue()
+
+
+class TestHeaderStreamRouting:
+    """The header is decoration and must never touch stdout (round 7).
+
+    ``daily-github-pulse -o json | jq`` has to see pure JSON on stdout
+    even when rich is installed, so the header panel — and its plain
+    fallback — write to stderr only.
+    """
+
+    def test_rich_header_goes_to_stderr_not_stdout(self, capsys):
+        """The rich header panel prints on stderr; stdout stays empty."""
+        rd.print_header(since_days=1, mode="repos")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Trending" in captured.err
+
+    def test_developers_header_goes_to_stderr_not_stdout(self, capsys):
+        """The developers header also stays off stdout."""
+        rd.print_header(since_days=7, mode="developers")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Developer" in captured.err
+
+    def test_plain_header_fallback_goes_to_stderr(self, monkeypatch, capsys):
+        """Without rich, the plain header lines go to stderr too."""
+        monkeypatch.setattr(rd, "RICH_AVAILABLE", False)
+        rd.print_header(since_days=3, mode="developers")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Developer" in captured.err
+
+
+class TestNarrowTableLayout:
+    """Tables must keep primary content readable at 80 columns (round 7).
+
+    Fixed-width columns used to sum past 80 columns, so Rich squeezed
+    Repository/Developer to zero width. Below NARROW_TABLE_WIDTH the
+    secondary columns are dropped instead; at wide widths everything
+    renders as before.
+    """
+
+    def test_repo_table_narrow_keeps_names_drops_secondary(self, sample_repo, sample_snapshots):
+        """At width 80 the repo name renders; Lang/Description are dropped."""
+        out = _capture_console_width(
+            rd.print_repo_table, 80, {"C": [sample_repo]}, sample_snapshots
+        )
+        assert "owner/repo" in out
+        assert "Δ Stars" in out  # signature metric survives
+        assert "Lang" not in out
+        assert "Description" not in out
+
+    def test_repo_table_wide_keeps_every_column(self, sample_repo, sample_snapshots):
+        """At width 200 every column, including Lang and Description."""
+        out = _capture_console_width(
+            rd.print_repo_table, 200, {"C": [sample_repo]}, sample_snapshots
+        )
+        for expected in ("owner/repo", "15,000", "Python", "Δ Stars", "Forks", "Lang", "Description"):
+            assert expected in out, f"wide table missing {expected!r}"
+
+    def test_developer_table_narrow_keeps_logins(self):
+        """At width 80 the login renders; Company/Location/Bio are dropped."""
+        user = {
+            "login": "octocat", "name": "The Octocat", "company": "@GitHub",
+            "location": "San Francisco", "bio": "A mysterious developer.",
+            "public_repos": 8, "followers": 17000, "following": 9,
+            "html_url": "https://github.com/octocat",
+        }
+        out = _capture_console_width(rd.print_developer_table, 80, [user])
+        assert "octocat" in out
+        assert "17,000" in out
+        assert "Company" not in out
+        assert "Bio" not in out
+
+    def test_developer_table_wide_keeps_every_column(self):
+        """At width 200 Company/Location/Bio render again."""
+        user = {
+            "login": "octocat", "name": "The Octocat", "company": "@GitHub",
+            "location": "San Francisco", "bio": "A mysterious developer.",
+            "public_repos": 8, "followers": 17000, "following": 9,
+            "html_url": "https://github.com/octocat",
+        }
+        out = _capture_console_width(rd.print_developer_table, 200, [user])
+        for expected in ("octocat", "GitHub", "San Francisco", "mysterious", "Company", "Location", "Bio"):
+            assert expected in out, f"wide dev table missing {expected!r}"
+
+    def test_rank_1000_not_truncated(self, sample_repo, sample_snapshots):
+        """The # column has no fixed width, so rank 1000 renders fully."""
+        repos = [dict(sample_repo) for _ in range(1000)]
+        out = _capture_console_width(rd.print_repo_table, 200, {"C": repos}, {})
+        assert "1000" in out
