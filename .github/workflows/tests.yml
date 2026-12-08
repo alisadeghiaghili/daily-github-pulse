@@ -58,7 +58,7 @@ jobs:
             --cov=github_repo_of_the_day \
             --cov=rich_display \
             --cov=forges \
-            --cov-fail-under=68 \
+            --cov-fail-under=80 \
             --cov-report=term-missing
 
   notify:
@@ -91,9 +91,13 @@ jobs:
           Commit: $COMMIT_SHA
           Triggered by: $ACTOR
           Run: $RUN_URL"
+          # --data-urlencode (not -d): the multi-line MESSAGE and branch
+          # names contain spaces/& that would corrupt a raw
+          # form-urlencoded body (round 7; R6-10 moved the context into
+          # env, this fixes the encoding of what is sent).
           curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -d chat_id="${TELEGRAM_CHAT_ID}" \
-            -d text="${MESSAGE}"
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${MESSAGE}"
 
       - name: Skip (secrets not configured)
         if: env.TELEGRAM_BOT_TOKEN == '' || env.TELEGRAM_CHAT_ID == ''
