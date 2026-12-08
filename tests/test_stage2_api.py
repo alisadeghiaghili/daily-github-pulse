@@ -1169,3 +1169,176 @@ class TestCliDeveloperRichTable:
             cli.main()
         out = capsys.readouterr().out
         assert "octocat" in out
+
+
+# ─────────────────────────────────────────────
+# Round 7 — CLI parity & clean-error regressions
+# ─────────────────────────────────────────────
+
+class TestRound7CliHardening:
+    """Developers-mode parity, clean usage errors, and loud warnings.
+
+    Pins the round-7 CLI fixes: repository-only flags are rejected
+    (not silently ignored) under --developers; -n/-d go through the
+    same SearchQuery validation as the repos path; an unknown forge
+    name is a usage error (exit 2) instead of a ValueError traceback;
+    total multi-forge developer failure exits 1; --token is never
+    silently dropped; --wildcard warns when there is nothing to expand;
+    and --clear-snapshots fails cleanly on OSError.
+    """
+
+    def test_developers_rejects_ai_filter(self, monkeypatch):
+        """--developers --ai-filter exits 2 instead of being silently ignored."""
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv",
+            ["prog", "--developers", "--ai-filter", "--ai-filter-query", "q"],
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 2
+
+    def test_developers_rejects_bool_query(self, monkeypatch):
+        """--developers --bool-query exits 2 (repository-only flag)."""
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv",
+            ["prog", "--developers", "--bool-query", "LLM OR GPT"],
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 2
+
+    def test_ai_filter_query_requires_ai_filter(self, monkeypatch):
+        """--ai-filter-query without --ai-filter is a usage error, not ignored."""
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv", ["prog", "--ai-filter-query", "q"]
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 2
+
+    @pytest.mark.parametrize("extra", [["-n", "0"], ["-d", "-5"]])
+    def test_developers_validates_top_and_days(self, monkeypatch, extra):
+        """-n 0 / -d -5 exit 2 in developers mode, like the repos path.
+
+        Regression: developers mode forwarded raw argparse values —
+        per_page=0 and a future created: date searched silently with
+        exit 0.
+        """
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv", ["prog", "--developers", *extra]
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 2
+
+    def test_unknown_forge_is_usage_error(self, monkeypatch):
+        """--forge nope exits 2 via parser.error, not a ValueError traceback."""
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(_sys, "argv", ["prog", "--forge", "nope"])
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 2
+
+    def test_multi_forge_developers_total_failure_exits_1(self, monkeypatch):
+        """All developer forges failing exits 1 (R6-2 class, developers path).
+
+        Regression: search_multi_forge_developers swallowed every
+        failure into [] and the run exited 0 — cron jobs saw success.
+        """
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv",
+            ["prog", "--developers", "--forge", "github,gitlab"],
+        )
+        with patch(
+            "daily_github_pulse.forges.get_forge",
+            side_effect=RuntimeError("boom"),
+        ):
+            with pytest.raises(SystemExit) as excinfo:
+                cli.main()
+        assert excinfo.value.code == 1
+
+    def test_single_bitbucket_developers_empty_is_success(self, monkeypatch):
+        """Bitbucket has no user search — an empty result still exits 0.
+
+        Guards the total-failure detection against false positives:
+        a forge legitimately returning no users must not exit 1.
+        """
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv", ["prog", "--developers", "--forge", "bitbucket"]
+        )
+        cli.main()  # must not raise SystemExit
+
+    def test_token_ignored_warns_without_github(self, monkeypatch, capsys):
+        """--token with a non-github forge set warns instead of vanishing."""
+        import os as _os
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv",
+            ["prog", "--forge", "gitea", "--token", "SECRET123"],
+        )
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.return_value = {}
+            cli.main()
+        err = capsys.readouterr().err
+        assert "--token ignored" in err
+        assert _os.environ.get("GITHUB_TOKEN") != "SECRET123"
+
+    def test_wildcard_without_keywords_warns(self, monkeypatch, capsys):
+        """--wildcard with no --keywords terms warns instead of no-opping."""
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(_sys, "argv", ["prog", "--wildcard"])
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.return_value = {}
+            cli.main()
+        err = capsys.readouterr().err
+        assert "no --keywords terms to expand" in err
+
+    def test_clear_snapshots_oserror_exits_1(self, monkeypatch):
+        """--clear-snapshots on a locked file exits 1 with a clean message."""
+        import sys as _sys
+        from unittest.mock import MagicMock
+
+        from daily_github_pulse import cli
+
+        locked = MagicMock()
+        locked.exists.return_value = True
+        locked.unlink.side_effect = OSError("locked")
+        monkeypatch.setattr(cli, "SNAPSHOT_FILE", locked)
+        monkeypatch.setattr(_sys, "argv", ["prog", "--clear-snapshots"])
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main()
+        assert excinfo.value.code == 1
