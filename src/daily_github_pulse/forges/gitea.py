@@ -1,9 +1,34 @@
-#!/usr/bin/env python3
 """
 forges/gitea.py — Gitea/Codeberg forge implementation.
 
-Implements the ForgeClient interface for Gitea-compatible APIs
-(Codeberg, Gitea instances, etc.).
+Implements the :class:`~daily_github_pulse.forges.base.ForgeClient`
+interface for Gitea-compatible REST APIs (v1) — this includes Codeberg,
+gitea.com, and any self-hosted Gitea instance reachable via the
+``base_url`` constructor argument.
+
+Gitea's search API is far weaker than GitHub's: ``GET /repos/search``
+accepts only a plain-text ``q`` term and sorting/pagination, with no
+date windows, language qualifiers, or boolean operators. So
+``search_repos`` fetches the instance's top-starred candidates
+(``sort=stars``, ``order=desc``) and enforces everything else
+client-side: boolean keyword semantics via
+:func:`~daily_github_pulse.core.boolean.repo_matches_query`, exact
+language matching, and the "New" vs "Active" categorization by
+``created_at``/``updated_at`` against the look-back window (dormant
+repos are dropped rather than mislabeled "active"). The user search
+(``GET /users/search``) has no activity or language dimension either, so
+``--days`` and ``--language`` cannot be honoured for developers.
+
+Authentication: a Gitea API token from the ``GITEA_TOKEN`` environment
+variable (or the ``token`` constructor argument), sent as
+``Authorization: token <token>``. The token is optional; unauthenticated
+requests work on instances that allow anonymous access. HTTP failures
+from search calls surface as
+:class:`~daily_github_pulse.core.http.RateLimitError` /
+:class:`~daily_github_pulse.core.http.HttpError` via ``core.http.get_json``.
+
+Key exports: :class:`GiteaClient` (registered under the name
+``"gitea"``).
 """
 
 from __future__ import annotations
@@ -14,7 +39,7 @@ from typing import Any
 import requests
 
 from daily_github_pulse.core.boolean import repo_matches_query
-from daily_github_pulse.core.http import RateLimitError, get_json, open_session
+from daily_github_pulse.core.http import get_json, open_session
 from daily_github_pulse.core.query import SearchQuery
 
 from .base import ForgeClient, ForgeRepo, ForgeUser, resolve_search_query
@@ -26,6 +51,19 @@ class GiteaClient(ForgeClient):
     """Gitea/Codeberg API client implementing the ForgeClient interface.
 
     Uses the Gitea REST API v1. Supports any Gitea-compatible instance.
+    Registered under the forge name ``"gitea"``.
+
+    Token: read from the ``GITEA_TOKEN`` environment variable when the
+    constructor ``token`` argument is ``None``; sent as
+    ``Authorization: token <token>``. The API base URL defaults to
+    ``https://gitea.com/api/v1`` and can be overridden with ``base_url``
+    (e.g. ``https://codeberg.org/api/v1`` for Codeberg).
+
+    Quirks: the search endpoint returns either a bare list or a dict
+    wrapping the results under a ``"data"`` key depending on instance
+    version, so both shapes are handled. There is no server-side date,
+    language, or boolean filtering — all of that happens client-side (see
+    :meth:`search_repos`).
     """
 
     DEFAULT_BASE_URL = "https://gitea.com/api/v1"
@@ -36,18 +74,36 @@ class GiteaClient(ForgeClient):
         Args:
             token:    Gitea API token. If ``None``, reads from
                       ``GITEA_TOKEN`` env var.
-            base_url: API base URL. Defaults to gitea.com.
+            base_url: API base URL. Defaults to gitea.com
+                (``https://gitea.com/api/v1``). A trailing slash is
+                stripped.
+            **kwargs: Ignored; accepted for factory compatibility.
         """
         self.token = token or os.getenv("GITEA_TOKEN")
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
 
     def _get_headers(self) -> dict:
+        """Build request headers for the Gitea REST API.
+
+        Returns:
+            ``dict`` with ``Accept: application/json`` and, when
+            ``self.token`` is set, ``Authorization: token <token>``
+            (Gitea's token scheme, not Bearer).
+        """
         headers = {"Accept": "application/json"}
         if self.token:
             headers["Authorization"] = f"token {self.token}"
         return headers
 
     def _session(self) -> requests.Session:
+        """Build a session carrying the Gitea auth headers.
+
+        Returns:
+            A :class:`requests.Session` from
+            :func:`~daily_github_pulse.core.http.open_session` (no Bearer
+            scheme; the token header is passed via *extra_headers*).
+            Callers are responsible for closing it.
+        """
         return open_session(None, extra_headers=self._get_headers(), bearer=False)
 
     def search_repos(
@@ -63,7 +119,65 @@ class GiteaClient(ForgeClient):
         bool_query: object | None = None,
         query: SearchQuery | None = None,
     ) -> dict[str, list[ForgeRepo]]:
-        """Search trending repositories on Gitea/Codeberg."""
+        """Search trending repositories on Gitea/Codeberg.
+
+        Gitea's search API offers no date/activity parameter, so the
+        candidate pool is the instance's all-time top-starred repos:
+        ``GET /repos/search`` is called with ``sort=stars``,
+        ``order=desc`` and ``limit=min(top_n * 2, 50)``. Simple keyword
+        terms (``q.keyword`` preferred, else ``q.keywords``; wildcard
+        groups containing ``(``/``)`` dropped) are space-joined into the
+        plain-text ``q`` parameter. Language is *not* sent to the server
+        (Gitea's ``q`` would text-match ``language:python``); it is
+        filtered client-side instead.
+
+        The response may be a bare list or a dict wrapping results under
+        ``"data"``; both are accepted. Each candidate is normalized to
+        :class:`ForgeRepo` (``stargazers_count`` → ``stars``,
+        ``html_url`` → ``url``), then filtered client-side by
+        :func:`~daily_github_pulse.core.boolean.repo_matches_query`
+        (boolean keywords, exclusions, AST) and by exact,
+        case-insensitive language equality when ``language`` is set.
+
+        The remaining window checks make each category honest
+        (``since_date`` is the ISO date ``today(UTC) - since_days``):
+        created within the window → ``"New & Relevant"``; else updated
+        within the window → ``"Active & Relevant"``; dormant repos are
+        dropped rather than presented as "active". Buckets are truncated
+        to ``top_n`` and empty buckets are omitted, so the result may be
+        an empty dict.
+
+        Args:
+            language:    Language filter, enforced client-side
+                (case-insensitive exact match).
+            since_days:  Look-back window in days (>= 1, validated).
+            top_n:       Max results per category; also scales the
+                candidate limit.
+            keyword:     Legacy single keyword filter.
+            keywords:    Boolean keyword terms.
+            keyword_op:  ``"AND"`` or ``"OR"`` connector for ``keywords``.
+            keyword_not: Terms to exclude.
+            search_in:   Scope fields for the client-side filter.
+            bool_query:  Pre-parsed boolean AST.
+            query:       Preferred ``SearchQuery``; overrides the kwargs.
+
+        Returns:
+            ``dict`` mapping ``"New & Relevant"`` and/or
+            ``"Active & Relevant"`` to ``list[ForgeRepo]``; keys with no
+            results are absent.
+
+        Raises:
+            ValueError: From
+                :func:`~daily_github_pulse.forges.base.resolve_search_query`
+                on invalid query arguments.
+            TypeError: If ``query`` is not a ``SearchQuery``.
+            RateLimitError: From ``core.http.get_json`` on HTTP 429 or
+                403 with exhausted quota.
+            HttpError: From ``core.http.get_json`` on other non-2xx
+                statuses (propagated, not swallowed — see the ``finally``
+                note in the body).
+            requests.RequestException: On transport failures.
+        """
         q = resolve_search_query(
             query,
             language=language,
@@ -96,24 +210,25 @@ class GiteaClient(ForgeClient):
         }
         if simple_terms:
             params["q"] = " ".join(simple_terms)
-        if q.language:
-            params["q"] = f"{params.get('q', '')} language:{q.language}".strip()
+        # NOTE: Gitea's ``q`` does not understand GitHub-style
+        # ``language:`` qualifiers — sending them literally would text-
+        # match "language:python". Language is filtered client-side
+        # below instead (R6-4).
 
         session = self._session()
         try:
             data = get_json(session, f"{self.base_url}/repos/search", params=params)
             repos_data = data.get("data", []) if isinstance(data, dict) else data
-        except RateLimitError:
-            raise
-        except Exception as exc:
-            import sys as _sys
-
-            print(f"  ⚠  Gitea search failed: {exc}", file=_sys.stderr)
-            return {}
         finally:
+            # Errors propagate (R6-2) — see the note in gitlab.py.
             session.close()
 
-        # Categorize: new vs active
+        # Categorize: new vs active. Gitea's search API offers no
+        # date/activity parameter, so candidates are all-time top-
+        # starred; the window checks below are client-side and make
+        # each category honest (R6-4): "New" = created in the window,
+        # "Active" = updated in the window. Dormant repos are dropped
+        # rather than presented as "active".
         since_date = q.since_date
         new_repos = []
         active_repos = []
@@ -138,10 +253,17 @@ class GiteaClient(ForgeClient):
             if not repo_matches_query(repo, q):
                 continue
 
+            if (
+                q.language
+                and (repo.language or "").lower() != q.language.lower()
+            ):
+                continue
+
             created = r.get("created_at", "")
+            updated = r.get("updated_at", "")
             if created >= since_date:
                 new_repos.append(repo)
-            else:
+            elif updated >= since_date:
                 active_repos.append(repo)
 
         results = {}
@@ -149,12 +271,6 @@ class GiteaClient(ForgeClient):
             results["New & Relevant"] = new_repos[: q.top_n]
         if active_repos:
             results["Active & Relevant"] = active_repos[: q.top_n]
-
-        # If no categories populated, use a single category
-        if not results:
-            all_repos = new_repos + active_repos
-            if all_repos:
-                results["Trending Repositories"] = all_repos[: q.top_n]
 
         return results
 
@@ -164,24 +280,54 @@ class GiteaClient(ForgeClient):
         since_days: int = 1,
         top_n: int = 10,
     ) -> list[ForgeUser]:
-        """Search users on Gitea/Codeberg."""
-        try:
-            params: dict[str, Any] = {
-                "sort": "followers_count",
-                "order": "desc",
-                "limit": top_n,
-            }
-            resp = requests.get(
-                f"{self.base_url}/users/search",
-                headers=self._get_headers(),
-                params=params,
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            users_data = data.get("data", []) if isinstance(data, dict) else data
-        except requests.RequestException:
-            return []
+        """Search users on Gitea/Codeberg.
+
+        Gitea's user search has no activity or language dimension, so
+        ``--days`` and ``--language`` cannot be honoured here: the
+        result is the instance's most-followed users regardless of the
+        requested window (documented limitation, R6-4).
+
+        Implementation: ``GET /users/search`` with
+        ``sort=followers_count``, ``order=desc``, ``limit=top_n``, sent
+        via plain :func:`requests.get` (15 s timeout) with the
+        ``Authorization: token`` header. The response may be a bare list
+        or a dict wrapping results under ``"data"``. Each user maps to
+        :class:`ForgeUser`: ``login`` → ``login``, ``full_name`` or
+        ``name`` → ``name``, ``organization`` → ``company``,
+        ``description`` → ``bio``, ``repos_count`` → ``public_repos``,
+        ``followers_count``/``following_count`` → ``followers``/
+        ``following``, ``html_url`` → ``url``.
+
+        Args:
+            language:   Ignored (Gitea's user search has no language
+                dimension).
+            since_days: Ignored (the window is not applied).
+            top_n:      Maximum number of users to return.
+
+        Returns:
+            ``list`` of :class:`ForgeUser` (most followers first, at most
+            *top_n*).
+
+        Raises:
+            requests.HTTPError: From ``raise_for_status`` on non-2xx
+                responses.
+            requests.RequestException: On transport failures (timeout,
+                connection errors).
+        """
+        params: dict[str, Any] = {
+            "sort": "followers_count",
+            "order": "desc",
+            "limit": top_n,
+        }
+        resp = requests.get(
+            f"{self.base_url}/users/search",
+            headers=self._get_headers(),
+            params=params,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        users_data = data.get("data", []) if isinstance(data, dict) else data
 
         users = []
         for u in users_data[:top_n]:
@@ -207,12 +353,42 @@ class GiteaClient(ForgeClient):
         resolves them in candidate order so the winner is deterministic
         (whichever request *finishes* first must not decide when several
         variants exist).
+
+        Implementation: for each candidate in
+        ``["README", "README.md", "README.MD", "README.rst",
+        "README.txt"]``, ``GET /repos/{full_name}/raw/{candidate}`` is
+        issued concurrently via a
+        :class:`~concurrent.futures.ThreadPoolExecutor` (one worker per
+        candidate, 10 s timeout each). The futures are then scanned in
+        candidate order and the first successful response's text is
+        returned truncated to *max_chars* — priority order, not
+        completion order.
+
+        Args:
+            full_name: Repository owner/name, e.g. ``"user/repo"``.
+            max_chars: Maximum number of characters to return.
+
+        Returns:
+            The first found README variant's text truncated to
+            *max_chars*, or ``""`` when no candidate exists or every
+            request failed — this method never raises.
         """
         from concurrent.futures import ThreadPoolExecutor
 
         candidates = ["README", "README.md", "README.MD", "README.rst", "README.txt"]
 
         def _try(name: str) -> tuple[str, str | None]:
+            """Fetch one README variant; return it with its content or None.
+
+            Args:
+                name: README filename to probe, e.g. ``"README.md"``.
+
+            Returns:
+                ``(name, content)`` where *content* is the response text
+                truncated to ``max_chars`` on HTTP 200, else ``None``
+                (non-200 status, request exception, or decode error —
+                all swallowed).
+            """
             try:
                 resp = requests.get(
                     f"{self.base_url}/repos/{full_name}/raw/{name}",
@@ -234,5 +410,10 @@ class GiteaClient(ForgeClient):
         return ""
 
     def get_token_env_var(self) -> str:
-        """Return the env var name for Gitea token."""
+        """Return the env var name for Gitea token.
+
+        Returns:
+            ``"GITEA_TOKEN"`` — the environment variable
+            :meth:`__init__` falls back to when no token is passed.
+        """
         return "GITEA_TOKEN"

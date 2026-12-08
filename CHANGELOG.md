@@ -6,6 +6,97 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+Round-6 review remediation ([REVIEW-2026-12-08.md](REVIEW-2026-12-08.md));
+findings R6-1 … R6-11 all addressed.
+
+### Fixed
+
+- **`--gitea-url` was ignored in single-forge mode** (R6-1): the README's own
+  `--forge gitea --gitea-url https://codeberg.org` example queried gitea.com
+  instead of the supplied instance. The single-forge path (repos *and*
+  developers) now builds the client with the same `base_url` wiring as the
+  multi-forge path. Present since v3.1.0 — the v3.2.3 fix only covered the
+  AI-filter README path.
+- **Total single-forge failures exited 0 on GitLab/Gitea/Bitbucket** (R6-2):
+  the three clients swallowed every exception into `{}`, so cron jobs and
+  scripts saw success. They now propagate `RateLimitError` / `HttpError` /
+  transport errors — the CLI renders those as a clean one-line failure +
+  exit 1 (multi-forge keeps warn-and-continue). The `--developers`
+  single-forge path gained the same clean-failure handling (previously a raw
+  traceback path).
+- **`NOT (group)` silently dropped the negation** (R6-3):
+  `--bool-query 'NOT (LLM OR GPT)'` searched *for* LLM-or-GPT repos. The
+  parser now applies De Morgan negation to parenthesised groups
+  (`NOT (a OR b)` → `(NOT a) AND (NOT b)`) across the client-side evaluator
+  and the GitHub qualifier surfaces.
+- **Gitea "Active & Relevant" included dormant repos** (R6-4): Gitea's
+  search API has no activity filter, so the active bucket now requires
+  `updated_at` inside the window (client-side); dormant repos are dropped.
+  `language:` is no longer appended literally to Gitea's `q` — language is
+  filtered client-side on the payload. Gitea developer search is documented
+  as most-followed-users (its API has no language/days dimension).
+- **Bitbucket parity fixes** (R6-4/R6-5): same client-side activity +
+  language filtering; `fetch_readme` probes `main` *and* `master` (was
+  `master` only, so every `main`-default repo returned an empty README);
+  `get_token_env_var` names both required env vars; the undocumented
+  `sort`/`q` params are flagged in code and READMEs as best effort pending
+  live-API verification.
+- **Snapshot key collision + non-atomic writes** (R6-6): legacy dict payloads
+  keyed bare `owner/repo` while `ForgeRepo` keyed `github:owner/repo` — the
+  same repo could be tracked twice with diverging deltas, and an interrupted
+  write corrupted the whole history (loads silently reset to empty). All
+  payloads now key as `forge:full_name`; pre-prefix snapshots stay readable
+  via a migration fallback; writes go through a temp file + `os.replace`.
+- **`--wildcard` failed silently without NLTK** (R6-7): the CLI now warns on
+  stderr when expansion cannot happen (missing nltk/corpus, or no match) and
+  searches the literal term; all three READMEs document the one-time ~10 MB
+  corpus download.
+- **Rich developer table unreachable from the CLI** (R6-8): `--developers`
+  rendered plain blocks even with rich installed; it now uses
+  `print_developer_table` when available (plain fallback unchanged).
+
+### Changed
+
+- `SearchQuery.from_kwargs` rejects unknown field names — a typo like `tp_n`
+  fails fast instead of silently becoming a default (R6-11).
+- `matches_query_list` raises on invalid `keyword_op` instead of coercing to
+  AND — client-side matching now agrees with the GitHub qualifier path
+  (R6-11).
+- Removed unreachable "Trending Repositories" fallbacks (Gitea/Bitbucket),
+  library-module shebangs, and a dead `import argparse` in the façade
+  (R6-9/R6-11).
+- Session header shows the accurate unauthenticated limit (GitHub search:
+  10 req/min) instead of the core-API figure (R6-11).
+- Docs (all three READMEs): rate-limit tables separate Search API (10 → 30
+  req/min) from Core API (60 → 5,000 req/hr) and note the `--developers`
+  per-profile requests; the sample rich table includes the Forge/Forks
+  columns actually rendered; wildcard no-op note replaced with the new
+  warning behaviour; new forge-caveats note (no trending endpoints,
+  Bitbucket best effort, developer-search limitations). `.env.example` no
+  longer claims a `public_repo` scope is required; `requirements.txt`
+  points at pyproject.toml as the source of truth.
+
+### CI / tests
+
+- Telegram notification job passes workflow context through `env:` instead
+  of interpolating it into the shell script (R6-10).
+- `ruff` now also covers the root compat shims, with per-file ignores for
+  the `sys.path` shim design (R6-10).
+- New `tests/test_compat_shims.py` pins every shim re-export to the package
+  surface; `test_github.py`, `test_gitlab.py`, `test_gitea.py`,
+  `test_bitbucket.py`, `test_rich_display.py`, and `test_stage0_stability.py`
+  now import the canonical package instead of the deprecated root shims
+  (R6-10 / original D7). Shim retirement remains planned for v4.0.0.
+- New regression tests for every fix above; new `tests/test_export.py` and
+  `tests/test_ai_filter.py` close the round-6 coverage gaps
+  (`core/export.py` 46% → 100%, `ai/filter.py` 48% → 91%, `__main__.py`
+  0% → 100%, total 75% → 83% vs the 68% gate).
+- 381 tests pass (was 306); ruff + mypy clean.
+
+---
+
 ## [3.2.3] — 2026-12-08
 
 Round-5 review remediation — found by a **live smoke test** (the crash

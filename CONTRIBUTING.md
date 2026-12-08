@@ -84,7 +84,7 @@ pip install pytest-cov
 pytest tests/ --cov=github_repo_of_the_day --cov=daily_github_pulse --cov=forges --cov-report=term-missing
 ```
 
-All tests must pass before opening a PR (currently 250+). The CI matrix runs on Python 3.9–3.14 and lints with `ruff`.
+All tests must pass before opening a PR (currently 380+). The CI matrix runs on Python 3.9–3.14 and lints with `ruff`.
 
 ---
 
@@ -120,6 +120,8 @@ daily-github-pulse/
 
 Core logic lives in `src/daily_github_pulse/`. Root modules named above as
 shims exist so older imports and scripts keep working during the transition.
+They are planned for removal in v4.0.0; `tests/test_compat_shims.py` pins
+their re-exports to the package surface in the meantime.
 
 ---
 

@@ -1,30 +1,49 @@
 """
 tests/test_gitlab.py — Tests for the GitLab forge implementation.
 
-All API calls are mocked — no network access required.
+Covers ``daily_github_pulse.forges.gitlab.GitLabClient``: token/base-URL
+construction, project search normalisation, the client-side keyword
+include/exclude filtering GitLab's API cannot express, wildcard-group
+query hygiene, HTTP error propagation, README fetching, and developer
+search.
+
+All API calls are mocked (``get_json`` and ``requests.get`` are patched) —
+no network access is required.
+
+Run:
+    pytest tests/test_gitlab.py -v
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from forges.gitlab import GitLabClient
-from forges.base import ForgeRepo, ForgeUser
+from daily_github_pulse.forges.gitlab import GitLabClient
+from daily_github_pulse.forges.base import ForgeRepo, ForgeUser
 
 
 @pytest.fixture()
 def client():
+    """Provide a GitLabClient with a test token.
+
+    Returns:
+        A ``GitLabClient`` authenticated with "glpat_test_token" — no
+        network calls are made by the fixture.
+    """
     return GitLabClient(token="glpat_test_token")
 
 
 @pytest.fixture()
 def sample_project():
+    """Provide a raw GitLab API project payload.
+
+    Returns:
+        A dict shaped like the GitLab projects response for one project,
+        using GitLab's field names (path_with_namespace, star_count,
+        last_activity_at, web_url).
+    """
     return {
         "id": 12345,
         "path_with_namespace": "owner/repo",
@@ -38,24 +57,61 @@ def sample_project():
 
 
 class TestGitLabClient:
+    """Unit tests for GitLabClient construction and search behaviour.
+
+    These verify credential/base-URL handling, project normalisation to
+    ForgeRepo, client-side keyword include/exclude filtering (GitLab's
+    search has no qualifiers), that wildcard-expanded groups are never
+    sent as literal search text, error propagation, and README/developer
+    fetching.
+    """
+
     def test_init_with_token(self):
+        """An explicit token arg is stored on the client.
+
+        Constructing with token="glpat_test" must set client.token to it;
+        catches the constructor dropping the token.
+        """
         client = GitLabClient(token="glpat_test")
         assert client.token == "glpat_test"
 
     def test_init_reads_env_var(self, monkeypatch):
+        """The token falls back to the GITLAB_TOKEN env var.
+
+        With no constructor arg, the client reads GITLAB_TOKEN from the
+        environment; catches the env fallback being removed or misnamed.
+        """
         monkeypatch.setenv("GITLAB_TOKEN", "glpat_env")
         client = GitLabClient()
         assert client.token == "glpat_env"
 
     def test_custom_base_url(self):
+        """A custom base_url is honoured for self-hosted GitLab.
+
+        Passing base_url="https://my-gitlab.com/api/v4" must be stored
+        verbatim; catches self-hosted instances being forced onto
+        gitlab.com.
+        """
         client = GitLabClient(token="test", base_url="https://my-gitlab.com/api/v4")
         assert client.base_url == "https://my-gitlab.com/api/v4"
 
     def test_get_token_env_var(self, client):
+        """get_token_env_var reports the credential env var name.
+
+        It must return "GITLAB_TOKEN" — the name surfaced in CLI help and
+        error messages; catches the advertised name drifting from the one
+        actually read.
+        """
         assert client.get_token_env_var() == "GITLAB_TOKEN"
 
     @patch("daily_github_pulse.forges.gitlab.get_json")
     def test_search_repos(self, mock_get, client, sample_project):
+        """A mocked project payload normalises to ForgeRepo objects.
+
+        With get_json returning [sample_project], results must be
+        non-empty and every entry a ForgeRepo tagged forge="gitlab";
+        catches broken payload-to-model mapping or a wrong forge tag.
+        """
         mock_get.return_value = [sample_project]
 
         results = client.search_repos(since_days=1, top_n=5)
@@ -68,14 +124,38 @@ class TestGitLabClient:
 
     @patch("daily_github_pulse.forges.gitlab.get_json")
     def test_search_repos_empty(self, mock_get, client):
+        """An empty API payload yields an empty result dict.
+
+        With get_json returning [], search_repos must return {} — not
+        None and not an error; catches empty-result handling regressions.
+        """
         mock_get.return_value = []
 
         results = client.search_repos(since_days=1, top_n=5)
         assert results == {}
 
     @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_search_repos_propagates_http_errors(self, mock_get, client):
+        """API failures propagate instead of becoming empty success (R6-2).
+
+        When get_json raises HttpError (HTTP 500), search_repos must
+        re-raise it so the CLI can exit cleanly; catches errors being
+        swallowed into a misleading empty result.
+        """
+        from daily_github_pulse.core.http import HttpError
+
+        mock_get.side_effect = HttpError("HTTP 500", status_code=500)
+        with pytest.raises(HttpError):
+            client.search_repos(top_n=5)
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
     def test_search_repos_client_side_keyword_filter(self, mock_get, client):
-        """GitLab has no qualifier support — --keywords must still filter."""
+        """keywords filter client-side since GitLab lacks qualifiers.
+
+        Given two projects where only one description matches "LLM",
+        search_repos(keywords=["LLM"]) must return just
+        "owner/llm-toolkit"; catches --keywords being ignored on GitLab.
+        """
         mock_get.return_value = [
             {
                 "id": 1,
@@ -105,6 +185,13 @@ class TestGitLabClient:
 
     @patch("daily_github_pulse.forges.gitlab.get_json")
     def test_search_repos_client_side_not_filter(self, mock_get, client):
+        """keyword_not excludes matching projects client-side.
+
+        With keywords=["LLM"] and keyword_not=["benchmark"], the single
+        "LLM benchmark suite" project matches the include but hits the
+        exclude, so the result must be {}; catches the NOT filter being
+        ignored.
+        """
         mock_get.return_value = [
             {
                 "id": 1,
@@ -123,7 +210,12 @@ class TestGitLabClient:
 
     @patch("daily_github_pulse.forges.gitlab.get_json")
     def test_search_repos_wildcard_group_not_sent_literally(self, mock_get, client):
-        """A wildcard-expanded group must not be sent as literal search text."""
+        """A wildcard-expanded group is not sent as literal search text.
+
+        With keywords=["(analyse OR analyze)"], the request params must
+        contain no "search" key (or no "(" inside it); catches raw boolean
+        syntax leaking into the API search parameter.
+        """
         mock_get.return_value = []
         client.search_repos(keywords=["(analyse OR analyze)"], top_n=5)
         params = mock_get.call_args.kwargs["params"]
@@ -131,6 +223,12 @@ class TestGitLabClient:
 
     @patch("daily_github_pulse.forges.gitlab.requests.get")
     def test_fetch_readme(self, mock_get, client):
+        """A 200 README response returns its text.
+
+        With requests.get returning status 200 and text "# README",
+        fetch_readme must return "# README"; catches the README body being
+        dropped or mis-read on the happy path.
+        """
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = "# README"
@@ -142,6 +240,12 @@ class TestGitLabClient:
 
     @patch("daily_github_pulse.forges.gitlab.requests.get")
     def test_search_developers(self, mock_get, client):
+        """A mocked user payload yields one ForgeUser.
+
+        With requests.get returning one GitLab user payload,
+        search_developers must return exactly one ForgeUser tagged
+        forge="gitlab"; catches user payload mapping regressions.
+        """
         mock_resp = MagicMock()
         mock_resp.json.return_value = [
             {

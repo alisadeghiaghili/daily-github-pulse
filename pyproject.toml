@@ -59,6 +59,15 @@ target-version = "py39"
 # which broke CI while local checks passed).
 select = ["E4", "E7", "E9", "F"]
 
+[tool.ruff.lint.per-file-ignores]
+# Root compat shims run sys.path setup before package imports (E402 by
+# design) and re-export names purely for backward compatibility (F401 by
+# design). They are linted in CI like everything else — the ignores are
+# the only thing their design requires.
+"forges/*.py" = ["E402", "F401"]
+"rich_display.py" = ["E402", "F401"]
+"github_repo_of_the_day.py" = ["E402", "F401"]
+
 [tool.mypy]
 # mypy 2.x requires a 3.10+ target; 3.9 runtime compatibility is
 # enforced by the CI test matrix instead.

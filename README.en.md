@@ -32,10 +32,10 @@ If `rich` is installed the output renders as a colour table with clickable links
 │  🔍  Trending Repositories  — last 1 day                     │
 ╰──────────────────────────────────────────────────────────────╯
 
-  #   Repository              ⭐ Stars    Δ Stars          Lang        Description
- ─────────────────────────────────────────────────────────────────────────────────
-  1   openai/openai-python    24,312    +418 ⭐ ~418/day   Python      OpenAI Python client
-  2   astral-sh/uv            18,901    +312 ⭐ ~312/day   Rust        Fast Python package manager
+  #   Forge     Repository             ⭐ Stars   Δ Stars          Forks   Lang       Description
+ ────────────────────────────────────────────────────────────────────────────────────────────────
+  1   GITHUB    openai/openai-python   24,312   +418 ⭐ ~418/day   3,201   Python     OpenAI Python client
+  2   GITHUB    astral-sh/uv           18,901   +312 ⭐ ~312/day   1,102   Rust       Fast Python package manager
 ```
 
 ---
@@ -47,7 +47,7 @@ git clone https://github.com/alisadeghiaghili/daily-github-pulse.git
 cd daily-github-pulse
 pip install -e ".[rich,wildcard]"   # package + coloured output + wildcard
 
-# Recommended: add a GitHub token (raises limit from 60 to 5,000 req/hr)
+# Recommended: add a GitHub token (core API: 60 → 5,000 req/hr; search: 10 → 30 req/min)
 cp .env.example .env
 # Set GITHUB_TOKEN=ghp_... inside .env
 
@@ -81,6 +81,10 @@ daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "production-read
 ```
 
 > **CSV output note:** To prevent CSV formula injection, string cells beginning with `=`, `+`, `-`, or `@` are prefixed with `'` in the output. Strip this prefix if you consume the CSV programmatically.
+
+> **Wildcard caveat:** without `nltk` — or when no word matches — `--wildcard` cannot expand; the tool warns and searches the literal term. The first successful expansion downloads the NLTK `words` corpus (~10 MB) once.
+
+> **Forge notes:** GitLab, Gitea, and Bitbucket have no trending page — results are the most-starred candidates in the look-back window, filtered client-side. Bitbucket search is best effort (its API documents neither star-sorting nor full-text search). `--developers` works fully on GitHub; Gitea returns its most-followed users; GitLab publishes no follower counts; Bitbucket has no user search at all.
 
 ---
 
@@ -181,7 +185,7 @@ daily-github-pulse --keywords "optimiz*" agent --wildcard
 # → query becomes: (optimize OR optimized OR optimizing ...) AND agent
 ```
 
-> Without `nltk`, `--wildcard` is a no-op. Terms pass through unchanged. No crash.
+> Without `nltk` (or when no word matches), `--wildcard` cannot expand — the tool warns and searches the literal term. The first successful expansion downloads the NLTK `words` corpus (~10 MB) once.
 
 ### Search scope
 
@@ -242,10 +246,12 @@ ANTHROPIC_MODEL=claude-haiku-4-5
 
 ## GitHub Rate Limits
 
-| Auth state | Rate limit |
-|---|---|
-| No token | 60 req/hr |
-| With token | 5,000 req/hr |
+| Auth state | Search API | Core API |
+|---|---|---|
+| No token | 10 req/min | 60 req/hr |
+| With token | 30 req/min | 5,000 req/hr |
+
+`--developers` additionally fetches a profile per result (up to `-n` extra core-API requests per run).
 
 Get a token → [github.com/settings/tokens](https://github.com/settings/tokens)
 
@@ -312,7 +318,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-**234 tests** — no network access required (all APIs fully mocked).
+**381 tests** — no network access required (all APIs fully mocked).
 
 | Test file | Coverage |
 |---|---|
@@ -323,6 +329,10 @@ pytest tests/ -v
 | `tests/test_gitea.py` | Gitea/Codeberg forge client |
 | `tests/test_bitbucket.py` | Bitbucket forge client |
 | `tests/test_stage0_stability.py` | Entry point VERSION, multi-forge velocity keys, AI filter adapters |
+| `tests/test_stage2_api.py` | SearchQuery, HTTP/rate-limit helpers, snapshot prune, CLI wiring + error paths |
+| `tests/test_export.py` | Export row builders, JSON/CSV serialisation, injection escaping |
+| `tests/test_ai_filter.py` | LLM relevance filter — config, providers, fallbacks |
+| `tests/test_compat_shims.py` | Root compat shims stay identity-equal to the package |
 
 ---
 

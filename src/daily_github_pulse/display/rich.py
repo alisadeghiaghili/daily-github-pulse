@@ -1,9 +1,17 @@
-#!/usr/bin/env python3
 """
-rich_display.py  —  Beautiful terminal output for daily-github-pulse
+rich.py  —  Beautiful terminal output for daily-github-pulse
 
-Drop-in replacement for the plain-text format_* functions.
-All public functions mirror the originals but render with Rich.
+Drop-in replacement for the plain-text format_* functions in
+:mod:`daily_github_pulse.display.plain`. All public functions mirror the
+originals but render with Rich. Every public entry point degrades
+gracefully when the ``rich`` package is not importable: the module-level
+:data:`RICH_AVAILABLE` flag tells callers (e.g. ``daily_github_pulse.cli``)
+which backend to use, and the table printers additionally fall back to
+plain-text rendering internally.
+
+Both legacy GitHub dicts and normalized ``ForgeRepo`` / ``ForgeUser``
+objects are supported; when any forge-typed item is present, an extra
+``Forge`` column is added to the tables.
 
 Public API
 ──────────
@@ -11,6 +19,13 @@ Public API
   print_developer_table(developers)                 → replaces loop in main()
   print_header(since_days, mode)                    → decorative header
   format_velocity_markup(delta, velocity)           → rich markup string
+  make_ai_filter_progress()                         → Progress context manager
+
+Module-level state:
+  RICH_AVAILABLE: ``True`` when ``rich`` imported successfully, else
+                  ``False`` (the module remains importable either way).
+  console:        Shared :class:`rich.console.Console` instance, or
+                  ``None`` when Rich is unavailable.
 
 Requires: pip install rich
 """
@@ -43,10 +58,31 @@ def _star_delta_text(delta: int | None, velocity: float | None) -> "Text":
     """
     Build a Rich Text object for the star-delta / velocity badge.
 
+    Composes the coloured ``Δ`` cell used in the repository table. When
+    *delta* is ``None`` (first run — no previous snapshot) a dim yellow
+    ``— first run`` placeholder is returned. Otherwise the delta is
+    thousands-separated with a ``+`` prepended only for positive values
+    (negative values carry their own ``-``), and when *velocity* is not
+    ``None`` the ``~N/day`` rate is appended to the same Text in bold.
+
     Colour logic:
         green  → positive delta
         red    → negative delta
         yellow → zero or no data
+
+    Args:
+        delta: Stars gained since the previous snapshot, or ``None``
+            when no snapshot exists for this repository.
+        velocity: Stars per day, or ``None`` when not computable.
+
+    Returns:
+        A :class:`rich.text.Text` ready to be added as a table cell.
+
+    Notes:
+        ``Text`` is imported inside the function body so that this module
+        can still be imported when ``rich`` is absent (the original
+        comment's rationale); the function itself still requires ``rich``
+        at call time and is only reached on the Rich code path.
     """
     from rich.text import Text  # local import so module loads even without rich
 
@@ -64,7 +100,28 @@ def _star_delta_text(delta: int | None, velocity: float | None) -> "Text":
 
 
 def _language_style(lang: str | None) -> str:
-    """Map common language names to a Rich colour."""
+    """
+    Map common language names to a Rich colour.
+
+    Looks *lang* up in a fixed palette of 16 popular languages (Python,
+    JavaScript, TypeScript, Rust, Go, C, C++, Java, Kotlin, Swift, Ruby,
+    PHP, Shell, Dockerfile, HTML, CSS — case-sensitive exact match) and
+    returns the corresponding Rich style name used to colour the ``Lang``
+    column of the repository table.
+
+    Args:
+        lang: Primary language name from the repo payload, or ``None``.
+
+    Returns:
+        A Rich style name; ``"white"`` for ``None`` and for any language
+        not present in the palette.
+
+    Example:
+        >>> _language_style("Python")
+        'yellow'
+        >>> _language_style("Brainfuck")
+        'white'
+    """
     palette = {
         "Python": "yellow",
         "JavaScript": "bright_yellow",
@@ -94,8 +151,26 @@ def format_velocity_markup(delta: int | None, velocity: float | None = None) -> 
     """
     Return a Rich markup string for star delta + velocity.
 
-    Suitable for embedding inside ``[rich markup]`` strings.
-    Falls back gracefully when Rich is unavailable.
+    Suitable for embedding inside ``[rich markup]`` strings. Mirrors the
+    colour logic of :func:`_star_delta_text` (green for positive, red for
+    negative, yellow for zero) and emits a dim yellow ``— first run``
+    placeholder when *delta* is ``None``. When *velocity* is given, the
+    ``~N/day`` rate is appended inside the same colour span.
+
+    This is the plain-string counterpart used by callers that build
+    their own markup rather than Rich ``Text`` objects; unlike
+    :func:`_star_delta_text` it never touches the ``rich`` runtime, so it
+    is safe to call even when Rich is unavailable (the returned markup
+    simply will not be rendered by a non-Rich console).
+
+    Args:
+        delta: Stars gained since the previous snapshot, or ``None``
+            when no snapshot exists for this repository.
+        velocity: Stars gained per day, or ``None`` to omit the rate.
+
+    Returns:
+        A Rich markup string (without surrounding markup tags added by
+        the caller).
 
     Examples:
         >>> format_velocity_markup(None)
@@ -121,11 +196,40 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
     """
     Print a decorative header panel.
 
+    Shows the run title (``Trending Developers`` when *mode* is
+    ``"developers"``, otherwise ``Trending Repositories``), the look-back
+    window in days (with correct ``day``/``days`` pluralisation), the
+    package version (read lazily from ``daily_github_pulse.VERSION`` at
+    call time), and the GitHub authentication state derived from the
+    ``GITHUB_TOKEN`` environment variable — ``Authenticated`` or a
+    warning about the 10 req/min unauthenticated search limit. When
+    *wildcard* is true, an extra ``Wildcard enabled`` hint is appended.
+
+    Two rendering paths:
+
+    * Rich available: a cyan ``DOUBLE_EDGE`` :class:`rich.panel.Panel`
+      containing the markup lines above.
+    * Rich unavailable: plain ``print`` lines reproducing the same
+      information (this restores the v2.x session header, including the
+      ``Wildcard : enabled`` line).
+
     Args:
-        since_days: Look-back window in days.
-        mode:       ``"repos"`` or ``"developers"``.
-        wildcard:   When True, shows ``Wildcard : enabled`` in the
-                    plain-text fallback (restores the v2.x session header).
+        since_days: Look-back window in days used for trending search.
+        mode:       ``"repos"`` or ``"developers"``; any other value
+                    renders the repositories title.
+        wildcard:   When True, marks wildcard search as enabled in the
+                    header (both Rich and plain-text paths).
+
+    Returns:
+        ``None`` — output is printed to the terminal (stdout).
+
+    Notes:
+        If ``RICH_AVAILABLE`` is true but the shared ``console`` is
+        ``None`` (an invariant that should never hold), the function
+        returns without printing anything.
+
+    Example:
+        >>> print_header(7, mode="repos", wildcard=True)
     """
     from daily_github_pulse import VERSION
     import os as _os
@@ -135,7 +239,7 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
 
     if not RICH_AVAILABLE:
         print(f"\n🔍  {label}  (last {day_str})")
-        auth = "Authenticated" if _os.getenv("GITHUB_TOKEN") else "Unauthenticated (60 req/hr limit)"
+        auth = "Authenticated" if _os.getenv("GITHUB_TOKEN") else "Unauthenticated (GitHub search: 10 req/min)"
         print(f"  Auth     : {auth}")
         if wildcard:
             print("  Wildcard : enabled")
@@ -149,7 +253,7 @@ def print_header(since_days: int, mode: str = "repos", wildcard: bool = False) -
         f"[bold cyan]🔍  {label}[/bold cyan]  "
         f"[dim]— last {day_str}[/dim]",
         f"[dim]v{VERSION}  ·  "
-        + ("[green]Authenticated[/green]" if _os.getenv("GITHUB_TOKEN") else "[yellow]Unauthenticated (60 req/hr)[/yellow]")
+        + ("[green]Authenticated[/green]" if _os.getenv("GITHUB_TOKEN") else "[yellow]Unauthenticated (GitHub search: 10 req/min)[/yellow]")
         + ("  ·  [cyan]Wildcard enabled[/cyan]" if wildcard else ""),
     ]
     console.print()
@@ -172,14 +276,43 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
     """
     Render all categories of repositories as Rich tables.
 
-    One table per category, with columns:
+    One table per category of *repos_by_category*, preceded by a magenta
+    ``Rule`` titled ``CATEGORY  (N results)``. Columns:
+
         #  |  Forge  |  Repository  |  Stars  |  Δ Stars  |  Forks  |  Lang  |  Description
 
-    Supports both legacy dict repos and ForgeRepo objects.
+    The ``Forge`` column is added only when at least one item in the
+    category is a :class:`~daily_github_pulse.forges.base.ForgeRepo`;
+    forge labels are colour-coded (GitHub white, GitLab red, Gitea green,
+    Bitbucket blue). The Repository cell shows the clickable ``full_name``
+    (Rich ``link`` style to the repo URL) over a dim ``created → updated``
+    date line; Δ Stars is the coloured delta/velocity badge from
+    :func:`_star_delta_text`; Lang is coloured via :func:`_language_style`;
+    Description is truncated to 120 characters (``No description`` when
+    empty). Both legacy GitHub dicts (keys ``full_name``,
+    ``stargazers_count``, ``forks_count``, ``language``, ``description``,
+    ``created_at``, ``updated_at``, ``html_url``) and ``ForgeRepo``
+    objects are supported; dict rows that lack a required key raise
+    ``KeyError``.
+
+    Graceful degradation: when ``RICH_AVAILABLE`` is false (or the shared
+    ``console`` is ``None``, which should not happen), the function falls
+    back to plain-text output — per-category headers plus blocks from
+    :func:`daily_github_pulse.display.rich._print_repo_plain`.
 
     Args:
-        repos_by_category: Output of ``search_trending_repos()`` or multi-forge search.
-        snapshots:         Loaded snapshot data from ``load_snapshots()``.
+        repos_by_category: Mapping of category name → list of repos, as
+            produced by ``ForgeClient.search_repos()`` (legacy/GitHub
+            path) or the CLI's multi-forge search (which wraps the merged
+            list as ``{"All Forges": [...]}``).
+        snapshots:         Loaded snapshot data from ``load_snapshots()``,
+            used to compute star deltas and daily velocity.
+
+    Returns:
+        ``None`` — output is printed to the terminal.
+
+    Example:
+        >>> print_repo_table({"All Forges": repos}, load_snapshots())  # doctest: +SKIP
     """
     if not RICH_AVAILABLE:
         # Graceful degradation: plain text
@@ -293,7 +426,33 @@ def print_repo_table(repos_by_category: dict, snapshots: dict) -> None:
 
 
 def _print_repo_plain(repo, rank: int, snapshots: dict) -> None:
-    """Minimal plain-text fallback for a single repo (no Rich)."""
+    """
+    Minimal plain-text fallback for a single repo (no Rich).
+
+    Prints a 70-character ``=`` rule block containing the rank, full
+    name, star/fork/language counts, the velocity badge from
+    :func:`daily_github_pulse.display.plain.format_velocity` (computed
+    via ``star_delta`` / ``daily_velocity`` against *snapshots*),
+    creation/update dates (``YYYY-MM-DD`` prefixes), the description
+    truncated to 80 characters (``No description`` when empty), and the
+    repo URL. Accepts both ``ForgeRepo`` objects (attribute access) and
+    legacy GitHub dicts (``full_name``, ``stargazers_count``,
+    ``forks_count``, ``created_at``, ``updated_at``, ``html_url`` keys;
+    ``language``/``description`` optional) — a dict missing a required
+    key raises ``KeyError``.
+
+    Used only from :func:`print_repo_table` when ``rich`` is not
+    installed; note it does not show a ``[FORGE]`` label even for
+    ``ForgeRepo`` inputs.
+
+    Args:
+        repo:      ``ForgeRepo`` or legacy GitHub repo dict.
+        rank:      1-based position in the category, printed as ``#rank``.
+        snapshots: Snapshot history for delta/velocity computation.
+
+    Returns:
+        ``None`` — the block is printed to stdout.
+    """
     from daily_github_pulse.core.velocity import daily_velocity, star_delta
     from daily_github_pulse.display.plain import format_velocity
     from daily_github_pulse.forges.base import ForgeRepo as _ForgeRepo
@@ -341,13 +500,38 @@ def print_developer_table(developers: list[Any]) -> None:
     """
     Render trending developers as a Rich table.
 
-    Columns:
+    Prints a magenta ``TRENDING DEVELOPERS`` rule, then one rounded
+    table. Columns:
+
         #  |  Forge  |  Developer  |  Followers  |  Repos  |  Company  |  Location  |  Bio
 
-    Supports both legacy dict users and ForgeUser objects.
+    The ``Forge`` column appears only when at least one item is a
+    :class:`~daily_github_pulse.forges.base.ForgeUser`; forge labels use
+    the same colour map as :func:`print_repo_table`. The Developer cell
+    shows the clickable login (Rich ``link`` style to the profile URL)
+    followed by the display name in dim text when present. Company
+    renders as ``—`` when empty (leading ``@`` stripped), location as
+    ``N/A`` when missing, and the bio is truncated to 100 characters
+    (``No bio`` when empty). Both legacy GitHub user dicts and
+    ``ForgeUser`` objects are supported; for dicts, numeric fields
+    default to ``0`` via ``.get``.
+
+    Graceful degradation: when ``rich`` is unavailable, each developer is
+    printed with :func:`daily_github_pulse.display.plain.format_forge_user`
+    (``ForgeUser``) or :func:`daily_github_pulse.display.plain.format_developer`
+    (dict). An empty *developers* list prints ``(no results)`` on the
+    Rich path.
 
     Args:
-        developers: Output of ``search_trending_developers()`` or multi-forge search.
+        developers: List of ``ForgeUser`` objects or legacy GitHub user
+            dicts, e.g. the output of the CLI's multi-forge developer
+            search (``search_multi_forge_developers``).
+
+    Returns:
+        ``None`` — output is printed to the terminal.
+
+    Example:
+        >>> print_developer_table(developers)  # doctest: +SKIP
     """
     if not RICH_AVAILABLE:
         from daily_github_pulse.display.plain import format_developer, format_forge_user
@@ -458,6 +642,19 @@ def make_ai_filter_progress() -> "Progress | None":
     """
     Return a Rich Progress context manager for AI filtering, or None.
 
+    Builds a transient :class:`rich.progress.Progress` bound to the
+    module-level ``console``, composed of a spinner, the task description,
+    a bar, and a right-aligned percentage column. Callers add tasks and
+    advance them while the LLM relevance filter processes repositories.
+
+    Returns ``None`` when ``rich`` is not installed, so callers can guard
+    with ``if progress is not None:`` (or use ``contextlib.nullcontext``)
+    and skip progress reporting entirely.
+
+    Returns:
+        A configured :class:`rich.progress.Progress` instance, or ``None``
+        when Rich is unavailable.
+
     Usage::
 
         with make_ai_filter_progress() as progress:
@@ -465,6 +662,10 @@ def make_ai_filter_progress() -> "Progress | None":
             for repo in repos:
                 ...process...
                 progress.advance(task)
+
+    Notes:
+        ``transient=True`` clears the display when the context manager
+        exits, so completed progress bars do not clutter the final output.
     """
     if not RICH_AVAILABLE:
         return None  # type: ignore[return-value]

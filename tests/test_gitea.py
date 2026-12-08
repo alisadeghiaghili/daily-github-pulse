@@ -1,30 +1,62 @@
 """
 tests/test_gitea.py — Tests for the Gitea/Codeberg forge implementation.
 
-All API calls are mocked — no network access required.
+Covers ``daily_github_pulse.forges.gitea.GiteaClient``: token/URL
+construction, repository search normalisation, the client-side boolean
+and language filtering Gitea's API cannot express, dormancy dropping,
+HTTP error propagation, deterministic README candidate probing, and
+developer search.
+
+All API calls are mocked (``get_json`` and ``requests.get`` are patched) —
+no network access is required.
+
+Run:
+    pytest tests/test_gitea.py -v
 """
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from daily_github_pulse.forges.gitea import GiteaClient
+from daily_github_pulse.forges.base import ForgeRepo, ForgeUser
 
-from forges.gitea import GiteaClient
-from forges.base import ForgeRepo, ForgeUser
+
+def _recent_ts(hours: int = 1) -> str:
+    """Build an ISO timestamp just inside any look-back window.
+
+    Args:
+        hours: How many hours in the past the timestamp should be.
+
+    Returns:
+        An ISO-8601 UTC timestamp ``hours`` ago, so a repo carrying it is
+        treated as recently updated by the dormancy filter.
+    """
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
 
 
 @pytest.fixture()
 def client():
+    """Provide a GiteaClient with a test token.
+
+    Returns:
+        A ``GiteaClient`` authenticated with "gitea_test_token" — no
+        network calls are made by the fixture.
+    """
     return GiteaClient(token="gitea_test_token")
 
 
 @pytest.fixture()
 def sample_repo():
+    """Provide a raw Gitea API repository payload.
+
+    Returns:
+        A dict shaped like the Gitea search response for one repo,
+        including a recently-updated timestamp so it survives filtering.
+    """
     return {
         "id": 12345,
         "full_name": "owner/repo",
@@ -33,30 +65,66 @@ def sample_repo():
         "language": "Go",
         "description": "A test repo",
         "created_at": "2025-01-01T00:00:00Z",
-        "updated_at": "2026-06-01T00:00:00Z",
+        "updated_at": _recent_ts(),
         "html_url": "https://gitea.com/owner/repo",
     }
 
 
 class TestGiteaClient:
+    """Unit tests for GiteaClient construction and search behaviour.
+
+    These verify credential/base-URL handling, ForgeRepo normalisation,
+    the client-side filtering Gitea's limited query language forces
+    (boolean queries, keywords, language), dormancy dropping, error
+    propagation, README candidate priority, and developer search.
+    """
+
     def test_init_with_token(self):
+        """An explicit token arg is stored on the client.
+
+        Constructing with token="gitea_test" must set client.token to it;
+        catches the constructor dropping the token.
+        """
         client = GiteaClient(token="gitea_test")
         assert client.token == "gitea_test"
 
     def test_init_reads_env_var(self, monkeypatch):
+        """The token falls back to the GITEA_TOKEN env var.
+
+        With no constructor arg, the client reads GITEA_TOKEN from the
+        environment; catches the env fallback being removed or misnamed.
+        """
         monkeypatch.setenv("GITEA_TOKEN", "gitea_env")
         client = GiteaClient()
         assert client.token == "gitea_env"
 
     def test_custom_base_url(self):
+        """A custom base_url is honoured for self-hosted instances.
+
+        Passing base_url="https://codeberg.org/api/v1" (Codeberg) must be
+        stored verbatim; catches self-hosted Gitea instances being forced
+        onto gitea.com.
+        """
         client = GiteaClient(token="test", base_url="https://codeberg.org/api/v1")
         assert client.base_url == "https://codeberg.org/api/v1"
 
     def test_get_token_env_var(self, client):
+        """get_token_env_var reports the credential env var name.
+
+        It must return "GITEA_TOKEN" — the name surfaced in CLI help and
+        error messages; catches the advertised name drifting from the one
+        actually read.
+        """
         assert client.get_token_env_var() == "GITEA_TOKEN"
 
     @patch("daily_github_pulse.forges.gitea.get_json")
     def test_search_repos(self, mock_get, client, sample_repo):
+        """A mocked search payload normalises to ForgeRepo objects.
+
+        With get_json returning {"data": [sample_repo]}, results must be
+        non-empty and every entry a ForgeRepo tagged forge="gitea";
+        catches broken payload-to-model mapping or a wrong forge tag.
+        """
         mock_get.return_value = {"data": [sample_repo]}
 
         results = client.search_repos(since_days=1, top_n=5)
@@ -69,7 +137,13 @@ class TestGiteaClient:
 
     @patch("daily_github_pulse.forges.gitea.get_json")
     def test_search_repos_client_side_bool_query_filter(self, mock_get, client):
-        """Gitea has no qualifier support — --bool-query must still filter."""
+        """A parsed boolean query filters results client-side.
+
+        Gitea has no qualifier support, so "LLM AND agent" (parsed via
+        parse_boolean_query) must be evaluated against the payload: only
+        "owner/llm-agent" matches and is returned; catches --bool-query
+        being ignored on Gitea.
+        """
         mock_get.return_value = {"data": [
             {
                 "id": 1,
@@ -79,7 +153,7 @@ class TestGiteaClient:
                 "language": "Python",
                 "description": "An LLM agent framework",
                 "created_at": "2025-01-01T00:00:00Z",
-                "updated_at": "2026-06-01T00:00:00Z",
+                "updated_at": _recent_ts(),
                 "html_url": "https://gitea.com/owner/llm-agent",
             },
             {
@@ -90,7 +164,7 @@ class TestGiteaClient:
                 "language": "Python",
                 "description": "Computer vision library",
                 "created_at": "2025-01-01T00:00:00Z",
-                "updated_at": "2026-06-01T00:00:00Z",
+                "updated_at": _recent_ts(),
                 "html_url": "https://gitea.com/owner/vision-lib",
             },
         ]}
@@ -102,8 +176,90 @@ class TestGiteaClient:
         names = [r.full_name for repos in results.values() for r in repos]
         assert names == ["owner/llm-agent"]
 
+    @patch("daily_github_pulse.forges.gitea.get_json")
+    def test_search_repos_drops_dormant_repos(self, mock_get, client):
+        """Repos dormant outside the window are dropped (R6-4).
+
+        A repo neither created nor updated within since_days=1 (created
+        2015, updated 2016) must be dropped, yielding {}; catches dormant
+        repos being presented as "active".
+        """
+        mock_get.return_value = {"data": [{
+            "id": 1,
+            "full_name": "owner/dormant",
+            "stargazers_count": 9000,
+            "forks_count": 5,
+            "language": "Go",
+            "description": "Long abandoned",
+            "created_at": "2015-01-01T00:00:00Z",
+            "updated_at": "2016-01-01T00:00:00Z",
+            "html_url": "https://gitea.com/owner/dormant",
+        }]}
+        results = client.search_repos(since_days=1, top_n=5)
+        assert results == {}
+
+    @patch("daily_github_pulse.forges.gitea.get_json")
+    def test_search_repos_language_filtered_client_side(self, mock_get, client):
+        """Language filtering happens client-side, not in the query (R6-4).
+
+        Gitea's ``q`` has no ``language:`` qualifier: with language="go"
+        only "owner/go-thing" survives, and the literal "language:" text
+        must never appear in the API's q param; catches qualifiers being
+        sent to an API that ignores them (silently unfiltered results).
+        """
+        mock_get.return_value = {"data": [
+            {
+                "id": 1,
+                "full_name": "owner/go-thing",
+                "stargazers_count": 100,
+                "forks_count": 5,
+                "language": "Go",
+                "description": "Go service",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": _recent_ts(),
+                "html_url": "https://gitea.com/owner/go-thing",
+            },
+            {
+                "id": 2,
+                "full_name": "owner/rust-thing",
+                "stargazers_count": 90,
+                "forks_count": 2,
+                "language": "Rust",
+                "description": "Rust service",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": _recent_ts(),
+                "html_url": "https://gitea.com/owner/rust-thing",
+            },
+        ]}
+        results = client.search_repos(language="go", top_n=5)
+        names = [r.full_name for repos in results.values() for r in repos]
+        assert names == ["owner/go-thing"]
+        # And the literal "language:go" text must NOT be sent to the API.
+        params = mock_get.call_args.kwargs["params"]
+        assert "language:" not in params.get("q", "")
+
+    @patch("daily_github_pulse.forges.gitea.get_json")
+    def test_search_repos_propagates_http_errors(self, mock_get, client):
+        """API failures propagate instead of becoming empty success (R6-2).
+
+        When get_json raises HttpError (HTTP 500), search_repos must
+        re-raise it so the CLI can exit cleanly; catches errors being
+        swallowed into a misleading empty result.
+        """
+        from daily_github_pulse.core.http import HttpError
+
+        mock_get.side_effect = HttpError("HTTP 500", status_code=500)
+        with pytest.raises(HttpError):
+            client.search_repos(top_n=5)
+
     @patch("daily_github_pulse.forges.gitea.requests.get")
     def test_fetch_readme(self, mock_get, client):
+        """A 200 README response returns its text.
+
+        With requests.get returning status 200 and text "# README",
+        fetch_readme must return "# README"; catches the README body being
+        dropped or mis-read on the happy path.
+        """
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = "# README"
@@ -115,11 +271,17 @@ class TestGiteaClient:
 
     @patch("daily_github_pulse.forges.gitea.requests.get")
     def test_fetch_readme_candidate_priority_is_deterministic(self, mock_get, client):
-        """R5-6: when several README variants exist, the first candidate in
-        priority order wins — not whichever request finishes first."""
+        """README candidate order wins over response arrival order (R5-6).
+
+        All README variants return 200 but the highest-priority candidate
+        ("README") is made the slowest; fetch_readme must still return
+        "# README" — selection follows the priority list, not a race;
+        catches non-deterministic first-finisher behaviour.
+        """
         import time
 
         def _fake_get(url, **kwargs):
+            """Serve every README variant, but make "README" the slowest."""
             resp = MagicMock()
             resp.status_code = 200
             name = url.rsplit("/", 1)[-1]
@@ -135,6 +297,12 @@ class TestGiteaClient:
 
     @patch("daily_github_pulse.forges.gitea.requests.get")
     def test_search_developers(self, mock_get, client):
+        """A mocked user-search response yields one ForgeUser.
+
+        With requests.get returning one user payload, search_developers
+        must return exactly one ForgeUser tagged forge="gitea"; catches
+        user payload mapping regressions.
+        """
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
             "data": [

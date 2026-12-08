@@ -1,4 +1,22 @@
-"""CLI application for multi-forge trending search and velocity display."""
+"""Command-line interface for multi-forge trending search and display.
+
+This module is the user-facing entry point of the package:
+``pyproject.toml`` wires the ``daily-github-pulse`` console script to
+:func:`main`, and ``python -m daily_github_pulse`` reaches the same
+function through ``daily_github_pulse.__main__``.
+
+It builds the argparse command line, resolves the look-back period,
+dispatches repository or developer searches to one or more forge
+clients (GitHub, GitLab, Gitea/Codeberg, Bitbucket) — concurrently for
+multi-forge runs — applies optional boolean-query, wildcard, and AI
+relevance filtering, renders results as rich or plain text or as
+JSON/CSV, and persists star-count snapshots for velocity tracking.
+
+Key exports (see ``__all__``): :func:`main`, the multi-forge search and
+merge helpers (:func:`search_multi_forge`,
+:func:`search_multi_forge_developers`, :func:`merge_forge_results`),
+and the plain-text formatters re-exported from ``display.plain``.
+"""
 
 from __future__ import annotations
 
@@ -86,6 +104,13 @@ def _harden_streams() -> None:
     interactive consoles untouched — they write through the Windows
     console API regardless of encoding.  Streams without ``reconfigure``
     (e.g. captured test doubles) are skipped silently.
+
+    Called at the start of both :func:`main` and :func:`_run`.
+
+    Returns:
+        None. This function never raises: ``reconfigure`` failures
+        (``ValueError`` / ``OSError``) and streams lacking the method
+        are ignored.
     """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -99,9 +124,30 @@ def _harden_streams() -> None:
 def _fail_forge_search(forge_name: str, exc: BaseException) -> NoReturn:
     """Report a single-forge search failure cleanly and exit 1.
 
-    Replaces the raw traceback that ``RateLimitError`` / ``HttpError`` /
-    transport errors used to produce (a v2.x regression: the old monolith
-    wrapped its search in try/except and exited with ``SystemExit(1)``).
+    Prints a one-line ``✗`` error to stderr — appending a retry hint
+    when the exception carries a truthy ``retry_after`` attribute (as
+    :class:`~daily_github_pulse.core.http.RateLimitError` does) — then
+    terminates the process.  Replaces the raw traceback that
+    ``RateLimitError`` / ``HttpError`` / transport errors used to
+    produce (a v2.x regression: the old monolith wrapped its search in
+    try/except and exited with ``SystemExit(1)``).
+
+    Args:
+        forge_name: Forge identifier shown in the error message, e.g.
+            ``"github"``.
+        exc: The exception raised by the forge client's search call
+            (typically ``RateLimitError``, ``HttpError``, or a
+            ``requests.RequestException``).
+
+    Raises:
+        SystemExit: Always, with exit code ``1``.
+
+    Examples:
+        ``_fail_forge_search("gitea", exc)`` where ``exc`` is a
+        ``RateLimitError`` with ``retry_after=60`` prints a single
+        ``✗  gitea search failed: <exc>  Retry after 60s, or
+        authenticate with a token.`` line to stderr, then exits with
+        status ``1``.
     """
     hint = ""
     retry_after = getattr(exc, "retry_after", None)
@@ -126,16 +172,104 @@ def search_multi_forge(
     workers: int = 4,
     query: SearchQuery | None = None,
 ) -> dict[str, dict]:
-    """Search multiple forges in parallel.
+    """Search repositories on multiple forges concurrently.
+
+    Fans one forge-client search out per name in *forge_names* across a
+    ``ThreadPoolExecutor`` (at most ``min(workers, len(forge_names))``
+    threads) and collects each forge's ``{category: [ForgeRepo, ...]}``
+    mapping as its future completes.
 
     When a validated ``SearchQuery`` is supplied via *query* (the
-    preferred path), it is forwarded to each forge client as-is.
-    Otherwise the legacy keyword arguments are passed through and
-    re-normalised inside each client.
+    preferred path — the CLI always uses it), it is forwarded to each
+    forge client as-is. The legacy keyword arguments exist for external
+    callers only and are re-normalised inside each client.
+
+    Per-forge failures never abort the run: ``RateLimitError`` and any
+    other exception are caught, reported as ``⚠`` warnings on stderr,
+    and the remaining forges still contribute results. If every forge
+    fails, a ``✗  All forge searches failed.`` notice is printed and an
+    empty mapping is returned; the caller decides whether that is fatal.
+
+    Args:
+        forge_names: Forge identifiers to search, e.g. ``["github",
+            "gitlab"]``. Valid names: ``github``, ``gitlab``, ``gitea``,
+            ``bitbucket`` (anything else raises ``ValueError`` inside
+            the worker, which is downgraded to a warning).
+        language: Optional language filter, e.g. ``"python"``
+            (default ``None``). Legacy path only.
+        since_days: Look-back window in days (default ``1``). Legacy
+            path only.
+        top_n: Maximum results per category (default ``10``). Legacy
+            path only.
+        keyword: Single legacy keyword filter (default ``None``).
+        keywords: List of keyword terms combined via *keyword_op*
+            (default ``None``). Legacy path only.
+        keyword_op: Boolean operator for *keywords*: ``"AND"`` or
+            ``"OR"`` (default ``"AND"``). Legacy path only.
+        keyword_not: Terms to exclude from the *keywords* search
+            (default ``None``). Legacy path only.
+        search_in: Comma-separated search fields — ``name``,
+            ``description``, ``readme`` (default ``"name,description"``).
+            Legacy path only.
+        bool_query: Pre-parsed boolean query AST (from
+            :func:`~daily_github_pulse.core.boolean.parse_boolean_query`)
+            or ``None`` (default). Legacy path only.
+        gitea_url: Optional base URL of a custom Gitea instance (e.g.
+            ``"https://codeberg.org"``); the Gitea client is built with
+            ``base_url=<gitea_url>/api/v1``. Ignored for other forges
+            and when ``None`` (default).
+        workers: Maximum number of concurrent search threads (default
+            ``4``); effectively ``min(workers, len(forge_names))``.
+        query: Validated :class:`SearchQuery` forwarded to each client
+            as-is; when given, all legacy keyword arguments are ignored
+            (default ``None``).
+
+    Returns:
+        ``dict[str, dict]`` mapping each successfully searched forge
+        name to its ``{category: [ForgeRepo, ...]}`` result mapping.
+        Empty when every forge search failed.
+
+    Raises:
+        ValueError: If *forge_names* is empty — ``ThreadPoolExecutor``
+            would be created with ``max_workers=0``. Forge-level
+            errors (unknown names, HTTP/transport failures) are caught
+            per future and never propagate.
+
+    Examples:
+        Query GitHub and GitLab for Python repos, five per category::
+
+            results = search_multi_forge(
+                ["github", "gitlab"], language="python", top_n=5
+            )
+
+        Each value of *results* is that forge's category mapping, e.g.
+        ``{"Trending": [ForgeRepo(...), ...]}``.
     """
     from daily_github_pulse.forges import get_forge
 
     def _search_one(forge_name: str) -> tuple[str, dict]:
+        """Search one forge and return ``(forge_name, results)``.
+
+        Builds the forge client — adding ``base_url=<gitea_url>/api/v1``
+        when *forge_name* is ``"gitea"`` and a custom *gitea_url* was
+        given — then calls ``search_repos`` with the validated *query*
+        when present, otherwise with the legacy keyword arguments
+        (``language``, ``since_days``, ``top_n``, ``keyword``,
+        ``keywords``, ``keyword_op``, ``keyword_not``, ``search_in``,
+        ``bool_query``), which each client re-normalises.
+
+        Args:
+            forge_name: Forge identifier, e.g. ``"github"``.
+
+        Returns:
+            Tuple of the forge name and its ``{category:
+            [ForgeRepo, ...]}`` result mapping.
+
+        Raises:
+            Exception: Anything the registry or client raises (unknown
+                forge name, HTTP/transport errors); the caller catches
+                it per future and downgrades it to a stderr warning.
+        """
         kwargs = {}
         if forge_name == "gitea" and gitea_url:
             kwargs["base_url"] = f"{gitea_url.rstrip('/')}/api/v1"
@@ -183,7 +317,29 @@ def search_multi_forge(
 
 
 def merge_forge_results(multi_results: dict[str, dict], top_n: int = 10) -> list:
-    """Merge multi-forge results into a single ranked list by stars."""
+    """Merge per-forge results into a single ranked list of repositories.
+
+    Flattens every ``{category: [ForgeRepo, ...]}`` mapping from all
+    forges into one list, sorts the combined repositories by star count
+    in descending order, and keeps the top *top_n*.
+
+    Args:
+        multi_results: Mapping of forge name to that forge's category
+            mappings, as returned by :func:`search_multi_forge`.
+        top_n: Maximum number of repositories to keep (default ``10``).
+
+    Returns:
+        Up to *top_n* repositories ordered by descending ``stars``; an
+        empty list when *multi_results* contains no repositories.
+
+    Examples:
+        Merge two forges' trending lists down to five repos::
+
+            merged = merge_forge_results(
+                {"github": github_results, "gitlab": gitlab_results},
+                top_n=5,
+            )
+    """
     all_repos = []
     for categories in multi_results.values():
         for repos in categories.values():
@@ -200,10 +356,74 @@ def search_multi_forge_developers(
     gitea_url: str | None = None,
     workers: int = 4,
 ) -> list:
-    """Search developers across multiple forges in parallel."""
+    """Search trending developers across multiple forges concurrently.
+
+    Fans one ``search_developers`` call out per name in *forge_names*
+    across a ``ThreadPoolExecutor`` (at most
+    ``min(workers, len(forge_names))`` threads), concatenates every
+    forge's ``list[ForgeUser]`` as its future completes, then sorts the
+    combined users by follower count in descending order.
+
+    Per-forge failures never abort the run: any exception is caught and
+    reported as a ``⚠`` warning on stderr while the remaining forges
+    still contribute users. If every forge fails, an empty list is
+    returned.
+
+    Args:
+        forge_names: Forge identifiers to search, e.g. ``["github",
+            "gitlab"]``. Valid names: ``github``, ``gitlab``, ``gitea``,
+            ``bitbucket`` (an unknown name raises ``ValueError`` inside
+            the worker, which is downgraded to a warning).
+        language: Optional language filter, e.g. ``"python"``
+            (default ``None``).
+        since_days: Look-back window in days (default ``1``).
+        top_n: Maximum number of developers to return (default
+            ``10``); also caps each forge's per-search result count.
+        gitea_url: Optional base URL of a custom Gitea instance (e.g.
+            ``"https://codeberg.org"``); the Gitea client is built with
+            ``base_url=<gitea_url>/api/v1``. Ignored for other forges
+            and when ``None`` (default).
+        workers: Maximum number of concurrent search threads (default
+            ``4``); effectively ``min(workers, len(forge_names))``.
+
+    Returns:
+        Up to *top_n* :class:`~daily_github_pulse.forges.base.ForgeUser`
+        objects ordered by descending ``followers``; empty when every
+        forge search failed.
+
+    Raises:
+        ValueError: If *forge_names* is empty — ``ThreadPoolExecutor``
+            would be created with ``max_workers=0``. Forge-level errors
+            are caught per future and never propagate.
+
+    Examples:
+        Rank the top 20 Python developers on GitHub and GitLab::
+
+            users = search_multi_forge_developers(
+                ["github", "gitlab"], language="python", top_n=20
+            )
+    """
     from daily_github_pulse.forges import get_forge
 
     def _search_one(forge_name: str) -> tuple[str, list]:
+        """Search one forge's developers and tag the result.
+
+        Builds the forge client — adding ``base_url=<gitea_url>/api/v1``
+        when *forge_name* is ``"gitea"`` and a custom *gitea_url* was
+        given — then calls ``search_developers`` with *language*,
+        *since_days*, and *top_n*.
+
+        Args:
+            forge_name: Forge identifier, e.g. ``"github"``.
+
+        Returns:
+            Tuple of the forge name and its ``list[ForgeUser]`` results.
+
+        Raises:
+            Exception: Anything the registry or client raises (unknown
+                forge name, HTTP/transport errors); the caller catches
+                it per future and downgrades it to a stderr warning.
+        """
         kwargs = {}
         if forge_name == "gitea" and gitea_url:
             kwargs["base_url"] = f"{gitea_url.rstrip('/')}/api/v1"
@@ -232,7 +452,41 @@ def search_multi_forge_developers(
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    """Build and return the CLI argument parser."""
+    """Build the argparse parser for the daily-github-pulse CLI.
+
+    Configures ``prog="daily_github_pulse"`` plus the program
+    description and every supported flag.  Flag groups:
+
+    * Forge selection: ``--forge`` (comma-separated, default
+      ``github``), ``--gitea-url``, ``--developers``.
+    * Look-back window: ``-d/--days`` (default ``1``) and
+      ``-p/--period`` (``day`` / ``week`` / ``month``, overrides
+      ``--days``).
+    * Filtering: ``-l/--language``, ``-k/--keyword``, ``--keywords``,
+      ``--keyword-op`` (``AND`` / ``OR``), ``--keyword-not``,
+      ``--search-in``, ``--bool-query``, ``--wildcard``, and the AI
+      family ``--ai-filter``, ``--ai-filter-query``,
+      ``--ai-filter-fallback`` (``fail`` / ``passthrough``).
+    * Hidden authentication: ``--token``, ``--gitlab-token``,
+      ``--gitea-token`` — suppressed from ``--help`` (see commit
+      4ad0a48); each is deprecated in favour of the matching
+      ``GITHUB_TOKEN`` / ``GITLAB_TOKEN`` / ``GITEA_TOKEN``
+      environment variable.
+    * Output and state: ``-o/--output`` (``text`` / ``json`` / ``csv``,
+      default ``text``), ``-f/--output-file``, ``--no-snapshot``,
+      ``--clear-snapshots``, ``--version``.
+
+    A ``python-dotenv`` ``.env`` file, if present and importable, has
+    already been loaded into the environment at module import time.
+
+    Returns:
+        The fully configured :class:`argparse.ArgumentParser` instance.
+
+    Examples:
+        >>> parser = _build_arg_parser()
+        >>> parser.parse_args(["--forge", "github", "--top", "5"]).top
+        5
+    """
     parser = argparse.ArgumentParser(
         prog="daily_github_pulse",
         description=(
@@ -410,7 +664,48 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """Parse CLI arguments and run the requested search."""
+    """Parse CLI arguments and run the requested search.
+
+    This is the console-script entry point wired in ``pyproject.toml``
+    (``daily-github-pulse = "daily_github_pulse.cli:main"``) and the
+    target of ``python -m daily_github_pulse``.  It hardens the output
+    streams for UTF-8, builds the argument parser, parses ``sys.argv``,
+    and delegates all work to :func:`_run`.
+
+    Returns:
+        None.  Normal completion falls off the end of the function;
+        every termination path is a ``SystemExit`` raised by ``_run``.
+
+    Raises:
+        SystemExit: Propagated from :func:`_run`.  Exit codes:
+
+            * ``0`` — successful run, ``--version``, or ``--help``.
+            * ``1`` — a single-forge search failed (see
+              :func:`_fail_forge_search`); all multi-forge searches
+              failed; ``--ai-filter`` requested with no AI credentials
+              and ``--ai-filter-fallback=fail``; or the AI filter raised
+              a ``RuntimeError``.
+            * ``2`` — an argparse usage error raised via
+              ``parser.error``: unresolvable ``--period``, empty
+              ``--forge``, mutually exclusive ``--keyword`` /
+              ``--keywords`` / ``--bool-query``, an unparseable boolean
+              expression, an invalid :class:`SearchQuery`, or
+              ``--ai-filter`` without ``--ai-filter-query``.
+
+              argparse itself also exits ``2`` on unknown flags or
+              missing option arguments.
+
+    Examples:
+        Search the top five trending GitHub repositories::
+
+            daily-github-pulse --forge github --top 5
+
+        Merge GitHub and GitLab Python developers over the past week
+        and write JSON to a file::
+
+            daily-github-pulse --forge github,gitlab --developers \\
+                -p week -l python -o json -f devs.json
+    """
     _harden_streams()
     parser = _build_arg_parser()
     args = parser.parse_args()
@@ -418,11 +713,77 @@ def main() -> None:
 
 
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    """Execute parsed CLI arguments.
+    """Execute the parsed CLI arguments: search, filter, render, snapshot.
 
     Shared by :func:`main` and the legacy ``github_repo_of_the_day``
     façade so the façade can pre-parse once (for its module-level
     ``GITHUB_TOKEN`` global) without parsing a second time.
+
+    Flow:
+
+    1. Hardens stdout/stderr for UTF-8 (again — idempotent).
+    2. ``--clear-snapshots`` deletes the snapshot file (when present)
+       and returns immediately, skipping all validation and searching.
+    3. Resolves the look-back window via :func:`resolve_period`
+       (``--period`` wins over ``--days``).
+    4. Splits ``--forge`` on commas into lower-cased forge names.
+    5. Emits deprecation warnings for ``--token`` / ``--gitlab-token``
+       / ``--gitea-token`` and copies them into the ``GITHUB_TOKEN``,
+       ``GITLAB_TOKEN``, and ``GITEA_TOKEN`` environment variables
+       (``--token`` only when ``github`` is among the selected forges).
+    6. ``--developers`` branch: prints a header, searches developers on
+       a single forge (honouring ``--gitea-url``) or across forges via
+       :func:`search_multi_forge_developers`, then renders text
+       (rich table or plain lines) or JSON/CSV rows and returns.
+    7. Repository branch: prints a header, parses ``--bool-query``
+       into an AST, enforces that ``--keyword`` / ``--keywords`` /
+       ``--bool-query`` are mutually exclusive, optionally expands
+       ``?`` / ``*`` wildcards (warning when NLTK cannot expand them),
+       builds and validates one :class:`SearchQuery`, then searches a
+       single forge (honouring ``--gitea-url``) or merges multi-forge
+       results into an ``"All Forges"`` category.
+    8. Applies the AI relevance filter when ``--ai-filter`` is set.
+    9. Renders repositories as a rich/plain table or JSON/CSV rows.
+    10. Unless ``--no-snapshot`` is set, saves star-count snapshots
+        (pruning stale entries); an ``OSError`` is downgraded to a
+        ``⚠`` warning.
+
+    Args:
+        args: Parsed arguments from the parser built by
+            :func:`_build_arg_parser` (an ``argparse.Namespace`` whose
+            attributes mirror the CLI flags).
+        parser: The same ``ArgumentParser`` instance, used to report
+            usage errors via ``parser.error`` (which exits ``2``).
+
+    Raises:
+        SystemExit: With code ``2`` from ``parser.error`` for bad
+            ``--period`` values, an empty ``--forge`` list, mutually
+            exclusive keyword modes, an invalid ``--bool-query``
+            expression, an invalid ``SearchQuery`` (bad ``top_n`` /
+            ``since_days`` / ``keyword_op`` etc.), or ``--ai-filter``
+            without ``--ai-filter-query``.  With code ``1`` from
+            :func:`_fail_forge_search` (single-forge ``RateLimitError``,
+            ``HttpError``, or ``requests.RequestException``), from all
+            multi-forge repository searches failing, from ``--ai-filter``
+            with no AI credentials under ``--ai-filter-fallback=fail``,
+            or from a ``RuntimeError`` raised by the AI filter.
+        ValueError: Propagated uncaught from ``get_forge`` when a
+            single-forge run names an unknown forge (the ``get_forge``
+            call sits outside the ``try`` blocks); in multi-forge runs
+            the same error is caught per forge and warned instead.
+        OSError: Never — snapshot-save failures are caught and
+            warned.  Other exceptions from export/render helpers
+            propagate normally.
+
+    Examples:
+        Run the parsed arguments for a top-5 Gitea search on Codeberg::
+
+            parser = _build_arg_parser()
+            args = parser.parse_args(
+                ["--forge", "gitea", "--gitea-url", "https://codeberg.org",
+                 "--top", "5"]
+            )
+            _run(args, parser)
     """
     _harden_streams()
     if args.clear_snapshots:
@@ -491,12 +852,23 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if len(forge_names) == 1:
             from daily_github_pulse.forges import get_forge
 
-            client = get_forge(forge_names[0])
-            developers = client.search_developers(
-                language=args.language,
-                since_days=since_days,
-                top_n=args.top,
-            )
+            # --gitea-url must reach the single-forge client too — the
+            # multi-forge path always honoured it, the single-forge path
+            # silently did not until R6-1.
+            client_kwargs = {}
+            if forge_names[0] == "gitea" and args.gitea_url:
+                client_kwargs["base_url"] = f"{args.gitea_url.rstrip('/')}/api/v1"
+            client = get_forge(forge_names[0], **client_kwargs)
+            try:
+                developers = client.search_developers(
+                    language=args.language,
+                    since_days=since_days,
+                    top_n=args.top,
+                )
+            except RateLimitError as exc:
+                _fail_forge_search(forge_names[0], exc)
+            except (HttpError, requests.RequestException) as exc:
+                _fail_forge_search(forge_names[0], exc)
         else:
             developers = search_multi_forge_developers(
                 forge_names,
@@ -507,8 +879,11 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             )
 
         if args.output == "text":
-            for i, user in enumerate(developers, start=1):
-                print(format_forge_user(user, i))
+            if RICH_AVAILABLE and print_developer_table is not None:
+                print_developer_table(developers)
+            else:
+                for i, user in enumerate(developers, start=1):
+                    print(format_forge_user(user, i))
         else:
             rows = [
                 build_forge_dev_export_row(u, i)
@@ -557,7 +932,20 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
     effective_keywords = args.keywords
     if args.wildcard and effective_keywords:
-        effective_keywords = apply_wildcards_to_keywords(effective_keywords)
+        expanded = apply_wildcards_to_keywords(effective_keywords)
+        if expanded == effective_keywords and any(
+            "?" in kw or "*" in kw for kw in effective_keywords
+        ):
+            # R6-7: without nltk (or a matching word), expansion used to
+            # be a silent no-op that turned --wildcard into a literal-
+            # phrase search — the exact B1 failure mode from round 2.
+            print(
+                "  ⚠  Wildcard patterns could not be expanded — install "
+                "nltk (the first run downloads its 'words' corpus) or "
+                "check the pattern; searching literal terms instead.",
+                file=sys.stderr,
+            )
+        effective_keywords = expanded
 
     # Build and validate ONE SearchQuery for this run — the preferred
     # input path for forge clients.  This also catches invalid top_n /
@@ -581,7 +969,13 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if len(forge_names) == 1:
         from daily_github_pulse.forges import get_forge
 
-        client = get_forge(forge_names[0])
+        # R6-1: --gitea-url was previously ignored here — the README's
+        # own ``--forge gitea --gitea-url https://codeberg.org`` example
+        # silently queried gitea.com instead.
+        client_kwargs = {}
+        if forge_names[0] == "gitea" and args.gitea_url:
+            client_kwargs["base_url"] = f"{args.gitea_url.rstrip('/')}/api/v1"
+        client = get_forge(forge_names[0], **client_kwargs)
         try:
             repos_by_category = client.search_repos(query=search_q)
         except RateLimitError as exc:

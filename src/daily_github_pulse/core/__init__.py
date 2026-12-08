@@ -1,4 +1,37 @@
-"""Core domain logic shared by CLI, forges, and display layers."""
+"""
+core — Shared, forge-agnostic domain logic for daily-github-pulse.
+
+This package sits between the command-line interface
+(:mod:`daily_github_pulse.cli`), the forge clients
+(:mod:`daily_github_pulse.forges`), and the display layer
+(:mod:`daily_github_pulse.display`). It owns the pieces every forge
+needs in the same way:
+
+* :mod:`~daily_github_pulse.core.boolean` — Boolean query parsing
+  (``AND``/``OR``/``NOT``/parentheses), ``?``/``*`` wildcard expansion,
+  GitHub qualifier serialisation, and client-side matching for forges
+  without native qualifier support.
+* :mod:`~daily_github_pulse.core.export` — Flat row builders and
+  JSON/CSV serialisation for ``--export-json`` / ``--export-csv``.
+* :mod:`~daily_github_pulse.core.http` — Authenticated session creation
+  and rate-limit-aware JSON requests shared by every forge client.
+* :mod:`~daily_github_pulse.core.periods` — The named ``--period``
+  look-back windows (``day``/``week``/``month``) and their resolution.
+* :mod:`~daily_github_pulse.core.query` — The frozen, validated
+  :class:`~daily_github_pulse.core.query.SearchQuery` request model.
+* :mod:`~daily_github_pulse.core.velocity` — Star-count snapshots on
+  disk plus time-normalised growth metrics.
+
+The names re-exported below form the public API of the core layer;
+:data:`__all__` lists exactly what
+``from daily_github_pulse.core import ...`` provides. Note that
+:func:`~daily_github_pulse.core.boolean.repo_matches_query`,
+:func:`~daily_github_pulse.core.boolean.evaluate_bool_node`, and
+:func:`~daily_github_pulse.core.boolean.matches_query_list` are public
+module-level helpers that forge clients import directly from
+:mod:`daily_github_pulse.core.boolean` rather than through this
+package.
+"""
 
 from daily_github_pulse.core.boolean import (
     BoolNode,

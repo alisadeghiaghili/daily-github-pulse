@@ -39,7 +39,7 @@ git clone https://github.com/alisadeghiaghili/daily-github-pulse.git
 cd daily-github-pulse
 pip install -e ".[rich,wildcard]"
 
-# Empfehlung: GitHub-Token hinzufügen (erhöht Limit auf 5.000 Anfragen/Std.)
+# Empfehlung: GitHub-Token hinzufügen (Core-API: 60 → 5.000 Anfragen/Std.; Suche: 10 → 30 Anfragen/Min.)
 cp .env.example .env
 # GITHUB_TOKEN=ghp_... in .env setzen
 
@@ -73,6 +73,10 @@ daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "produktionsreif
 ```
 
 > **Hinweis zur CSV-Ausgabe:** Zur Verhinderung von CSV-Formelinjection werden Textzellen, die mit `=`, `+`, `-` oder `@` beginnen, in der Ausgabe mit `'` vorangestellt. Entferne dieses Präfix, wenn du die CSV programmatisch verarbeitest.
+
+> **Hinweis zu Wildcards:** Ohne `nltk` — oder wenn kein Wort passt — kann `--wildcard` nicht erweitern; das Tool warnt und durchsucht den Begriff wörtlich. Der erste erfolgreiche Durchlauf lädt einmalig den NLTK-`words`-Wortschatz (~10 MB).
+
+> **Hinweise zu den Forges:** GitLab, Gitea und Bitbucket haben keine Trending-Seite — die Ergebnisse sind die stärksten Kandidaten im Zeitraum, clientseitig gefiltert. Die Bitbucket-Suche ist best effort (ihre API dokumentiert weder Sortierung nach Sternen noch Volltextsuche). `--developers` funktioniert vollständig nur auf GitHub; Gitea liefert seine meistgefolgten Nutzer, GitLab veröffentlicht keine Follower-Zahlen, und Bitbucket hat keine Nutzersuche.
 
 ---
 
@@ -154,7 +158,7 @@ daily-github-pulse --keywords "optimiz*" agent --wildcard
 # → Abfrage wird zu: (optimize OR optimized OR optimizing ...) AND agent
 ```
 
-> Ohne `nltk` ist `--wildcard` ein No-op — Begriffe werden unverändert weitergegeben. Kein Absturz.
+> Ohne `nltk` (oder wenn kein Wort passt) kann `--wildcard` nicht erweitern — das Tool warnt und durchsucht den Begriff wörtlich. Der erste erfolgreiche Durchlauf lädt einmalig den NLTK-`words`-Wortschatz (~10 MB).
 
 ### Suchbereich
 
@@ -215,10 +219,12 @@ ANTHROPIC_MODEL=claude-haiku-4-5
 
 ## GitHub Rate Limits
 
-| Authentifizierung | Limit |
-|---|---|
-| Kein Token | 60 Anfragen/Std. |
-| Mit Token | 5.000 Anfragen/Std. |
+| Authentifizierung | Search-API | Core-API |
+|---|---|---|
+| Kein Token | 10 Anfragen/Min. | 60 Anfragen/Std. |
+| Mit Token | 30 Anfragen/Min. | 5.000 Anfragen/Std. |
+
+`--developers` ruft zusätzlich pro Ergebnis ein Profil ab (höchstens `-n` zusätzliche Core-API-Aufrufe pro Lauf).
 
 Token erstellen → [github.com/settings/tokens](https://github.com/settings/tokens)
 
@@ -285,7 +291,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-234 Tests — kein Internetzugang erforderlich (alle APIs vollständig gemockt).
+381 Tests — kein Internetzugang erforderlich (alle APIs vollständig gemockt).
 
 ---
 

@@ -37,10 +37,10 @@ PYTHONPATH=src python -m daily_github_pulse --forge github,gitlab
 │  🔍  Trending Repositories  — last 1 day                     │
 ╰──────────────────────────────────────────────────────────────╯
 
-  #   Repository              ⭐ Stars    Δ Stars          Lang        Description
- ─────────────────────────────────────────────────────────────────────────────────
-  1   openai/openai-python    24,312    +418 ⭐ ~418/day   Python      OpenAI Python client
-  2   astral-sh/uv            18,901    +312 ⭐ ~312/day   Rust        Fast Python package manager
+  #   Forge     Repository             ⭐ Stars   Δ Stars          Forks   Lang       Description
+ ────────────────────────────────────────────────────────────────────────────────────────────────
+  1   GITHUB    openai/openai-python   24,312   +418 ⭐ ~418/day   3,201   Python     OpenAI Python client
+  2   GITHUB    astral-sh/uv           18,901   +312 ⭐ ~312/day   1,102   Rust       Fast Python package manager
 ```
 
 ---
@@ -52,7 +52,7 @@ git clone https://github.com/alisadeghiaghili/daily-github-pulse.git
 cd daily-github-pulse
 pip install -e ".[rich,wildcard]"   # نصب پکیج + خروجی رنگی + wildcard
 
-# توصیه می‌شه: توکن GitHub اضافه کن (۵۰۰۰ درخواست/ساعت)
+# توصیه می‌شه: توکن GitHub اضافه کن (core: ۵۰۰۰ درخواست/ساعت، search: ۳۰ درخواست/دقیقه)
 cp .env.example .env
 # GITHUB_TOKEN=ghp_... را در .env ست کن
 
@@ -86,6 +86,10 @@ daily-github-pulse --keywords LLM --ai-filter --ai-filter-query "inference serve
 ```
 
 > **نکته درباره خروجی CSV:** برای جلوگیری از CSV injection (formula injection)، هر سلول متنی که با `=` یا `+` یا `-` یا `@` شروع شود در خروجی با `'` پیشوند داده می‌شود. اگر CSV را برنامه‌وار مصرف می‌کنید، این پیشوند را حذف کنید.
+
+> **هشدار wildcard:** بدون `nltk` — یا وقتی هیچ واژه‌ای منطبق نباشد — `--wildcard` قابل بسط نیست؛ ابزار هشدار می‌دهد و عبارت را عیناً جستجو می‌کند. نخستین بسط موفق، پیکرهٔ واژگانی `words` ان‌ال‌تی‌کی (حدود ۱۰ مگابایت) را یک‌بار دانلود می‌کند.
+
+> **نکته دربارهٔ فورج‌ها:** GitLab و Gitea و Bitbucket صفحهٔ trending ندارند؛ نتایج، پرستاره‌ترین گزینه‌های بازهٔ زمانی‌اند که سمت کلاینت فیلتر می‌شوند. جستجوی Bitbucket تا حد ممکن است (API آن ترتیب‌دهی بر اساس ستاره و جستجوی متنیِ مستند ندارد). `--developers` روی GitHub کامل کار می‌کند؛ Gitea پرفالوورترین کاربرانش را برمی‌گرداند؛ GitLab تعداد فالوور منتشر نمی‌کند و Bitbucket جستجوی کاربر ندارد.
 
 ---
 
@@ -203,10 +207,12 @@ ANTHROPIC_MODEL=claude-haiku-4-5
 
 ## محدودیت نرخ GitHub
 
-| حالت | محدودیت |
-|---|---|
-| بدون توکن | ۶۰ درخواست/ساعت |
-| با توکن | ۵۰۰۰ درخواست/ساعت |
+| حالت | Search API | Core API |
+|---|---|---|
+| بدون توکن | ۱۰ درخواست/دقیقه | ۶۰ درخواست/ساعت |
+| با توکن | ۳۰ درخواست/دقیقه | ۵۰۰۰ درخواست/ساعت |
+
+`--developers` علاوه بر جستجو، برای هر نتیجه یک درخواست پروفایل هم می‌زند (حداکثر `-n` درخواست اضافه در هر اجرا).
 
 دریافت توکن: [github.com/settings/tokens](https://github.com/settings/tokens)
 
@@ -219,7 +225,7 @@ pip install pytest
 pytest tests/ -v
 ```
 
-**بیش از ۲۵۰ تست**، بدون نیاز به اینترنت (API کاملاً mock شده).
+**بیش از ۳۸۰ تست**، بدون نیاز به اینترنت (API کاملاً mock شده).
 
 | فایل تست | پوشش |
 |---|---|
@@ -227,7 +233,10 @@ pytest tests/ -v
 | `tests/test_rich_display.py` | همه توابع `rich_display.py`، rich و fallback paths |
 | `tests/test_github.py` / `test_gitlab.py` / `test_gitea.py` / `test_bitbucket.py` | کلاینت‌های forge |
 | `tests/test_stage0_stability.py` | entry point، velocity چندفورجی، AI filter adapter |
-| `tests/test_stage2_api.py` | SearchQuery، HTTP rate-limit، snapshot prune، token deprecation |
+| `tests/test_stage2_api.py` | SearchQuery، HTTP rate-limit، snapshot prune، token deprecation، سیم‌کشی CLI و مسیرهای خطا |
+| `tests/test_export.py` | سازندهٔ ردیف‌های خروجی، JSON/CSV، فرار از CSV injection |
+| `tests/test_ai_filter.py` | فیلتر LLM — پیکربندی، پروایدرها، fallbackها |
+| `tests/test_compat_shims.py` | shimهای ریشه هم‌ارزِ پکیج می‌مانند |
 
 ---
 

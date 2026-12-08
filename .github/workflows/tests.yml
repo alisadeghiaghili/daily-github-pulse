@@ -46,7 +46,7 @@ jobs:
           pip install -e ".[rich,dev,wildcard]"
 
       - name: Lint with ruff
-        run: ruff check src/ tests/
+        run: ruff check src/ tests/ forges/ rich_display.py github_repo_of_the_day.py
 
       - name: Type-check with mypy
         run: mypy src/ --ignore-missing-imports
@@ -73,26 +73,26 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # R6-10: untrusted context goes through env, never interpolated
+          # into the shell script (script-injection pattern).
+          TEST_RESULT: ${{ needs.test.result }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ "${{ needs.test.result }}" = "success" ]; then
-            ICON="\u2705"
-            STATUS="All tests passed"
+          if [ "$TEST_RESULT" = "success" ]; then
+            STATUS="✅ All tests passed"
           else
-            ICON="\u274c"
-            STATUS="Tests failed"
+            STATUS="❌ Tests failed"
           fi
-
-          MESSAGE="${ICON} *daily\-github\-pulse*
-          
-          *Status:* ${STATUS}
-          *Branch:* ${{ github.ref_name }}
-          *Commit:* ${{ github.sha }}
-          *Triggered by:* ${{ github.actor }}
-          [View Run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
-
+          MESSAGE="$STATUS
+          Branch: $REF_NAME
+          Commit: $COMMIT_SHA
+          Triggered by: $ACTOR
+          Run: $RUN_URL"
           curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d chat_id="${TELEGRAM_CHAT_ID}" \
-            -d parse_mode="MarkdownV2" \
             -d text="${MESSAGE}"
 
       - name: Skip (secrets not configured)
