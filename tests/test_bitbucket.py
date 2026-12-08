@@ -343,3 +343,79 @@ class TestForgeRegistry:
         from daily_github_pulse.forges import get_forge
         with pytest.raises(ValueError, match="Unknown forge"):
             get_forge("invalid_forge")
+
+# ─────────────────────────────────────────────
+# Round 7 hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7BitbucketHardening:
+    """OR per-term fetches, null-safe timestamps, and null links."""
+
+    @patch("daily_github_pulse.forges.bitbucket.get_json")
+    def test_or_keywords_fetch_one_page_per_term(self, mock_get, client):
+        """OR terms are fetched per-term and merged, not AND-narrowed.
+
+        Scenario: keywords=["llm", "gpt"] with keyword_op="OR"; the
+        first mocked page returns an alpha-llm repo, the second a
+        beta-gpt repo. Expectation: both appear, and two requests
+        carried q="llm" and q="gpt". Regression: space-joined OR terms
+        were sent as ONE plain-text q (server AND semantics), making
+        single-term matches unreachable.
+        """
+        alpha = {
+            "uuid": "1", "full_name": "a/alpha-llm", "stargazers_count": 30,
+            "forks_count": 1, "language": None, "description": "llm tools",
+            "created_on": _recent_ts(), "updated_on": _recent_ts(),
+            "links": {"html": {"href": "https://bitbucket.org/a/alpha-llm"}},
+        }
+        beta = {
+            "uuid": "2", "full_name": "b/beta-gpt", "stargazers_count": 20,
+            "forks_count": 1, "language": None, "description": "gpt tools",
+            "created_on": "2020-01-01T00:00:00+00:00", "updated_on": _recent_ts(),
+            "links": {"html": {"href": "https://bitbucket.org/b/beta-gpt"}},
+        }
+        mock_get.side_effect = [
+            {"values": [alpha]}, {"values": [beta]},
+        ]
+
+        results = client.search_repos(
+            keywords=["llm", "gpt"], keyword_op="OR", top_n=10
+        )
+        names = {r.full_name for repos in results.values() for r in repos}
+        assert names == {"a/alpha-llm", "b/beta-gpt"}
+        qs = [c.kwargs["params"]["q"] for c in mock_get.call_args_list]
+        assert qs == ["llm", "gpt"]
+
+    @patch("daily_github_pulse.forges.bitbucket.get_json")
+    def test_null_timestamps_and_links_do_not_crash(self, mock_get, client):
+        """Explicit JSON nulls in dates/links coerce instead of TypeError.
+
+        Scenario: a repo payload with created_on=None, updated_on=None,
+        links=None. Expectation: no exception; the repo falls out of
+        both window buckets. Regression: r.get(key, "") yields None for
+        an explicit null (crashing the window comparison), and the
+        links chain crashed on a null "links" value.
+        """
+        payload = {
+            "uuid": "1", "full_name": "o/r", "stargazers_count": 5,
+            "forks_count": 0, "language": None, "description": None,
+            "created_on": None, "updated_on": None, "links": None,
+        }
+        mock_get.return_value = {"values": [payload]}
+        results = client.search_repos(top_n=5)
+        assert results == {}
+
+    @patch("daily_github_pulse.forges.bitbucket.get_json")
+    def test_page_len_raised_when_filters_active(self, mock_get, client):
+        """pagelen is raised to the cap when client-side filters are active.
+
+        Scenario: top_n=5 with and without --language. Expectation: the
+        unfiltered run requests pagelen=10; the filtered run requests
+        the full cap of 50. Regression: the small page made client-side
+        filtering return empty although matches existed further down.
+        """
+        mock_get.return_value = {"values": []}
+        client.search_repos(top_n=5)
+        assert mock_get.call_args.kwargs["params"]["pagelen"] == 10
+        client.search_repos(language="Python", top_n=5)
+        assert mock_get.call_args.kwargs["params"]["pagelen"] == 50

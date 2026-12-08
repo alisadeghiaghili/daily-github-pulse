@@ -265,3 +265,83 @@ class TestGitLabClient:
         assert len(users) == 1
         assert isinstance(users[0], ForgeUser)
         assert users[0].forge == "gitlab"
+
+# ─────────────────────────────────────────────
+# Round 7 hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7GitlabHardening:
+    """OR per-term fetches and null-safe timestamps for GitLab."""
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_or_keywords_fetch_one_page_per_term(self, mock_get, client):
+        """OR terms are fetched per-term and merged, not AND-narrowed.
+
+        Scenario: keywords=["llm", "gpt"] with keyword_op="OR"; the
+        first mocked page returns an alpha-llm project, the second a
+        beta-gpt project. Expectation: both appear, and two requests
+        carried search="llm" and search="gpt". Regression: space-joined
+        OR terms were sent as ONE plain-text search (server AND
+        semantics), making single-term matches unreachable.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        recent = now.isoformat()
+        alpha = {
+            "id": 1, "path_with_namespace": "a/alpha-llm", "star_count": 30,
+            "forks_count": 1, "description": "llm tools",
+            "created_at": recent, "last_activity_at": recent,
+            "web_url": "https://gitlab.com/a/alpha-llm",
+        }
+        beta = {
+            "id": 2, "path_with_namespace": "b/beta-gpt", "star_count": 20,
+            "forks_count": 1, "description": "gpt tools",
+            "created_at": (now - timedelta(days=400)).isoformat(),
+            "last_activity_at": recent,
+            "web_url": "https://gitlab.com/b/beta-gpt",
+        }
+        mock_get.side_effect = [[alpha], [beta]]
+
+        results = client.search_repos(
+            keywords=["llm", "gpt"], keyword_op="OR", top_n=10
+        )
+        names = {r.full_name for repos in results.values() for r in repos}
+        assert names == {"a/alpha-llm", "b/beta-gpt"}
+        searches = [c.kwargs["params"]["search"] for c in mock_get.call_args_list]
+        assert searches == ["llm", "gpt"]
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_null_timestamps_do_not_crash(self, mock_get, client):
+        """Explicit JSON null timestamps coerce to "" instead of TypeError.
+
+        Scenario: a project payload with created_at=None. Expectation:
+        no exception; the project lands in the "Active & Relevant"
+        bucket (GitLab's server-side last_activity_after already
+        guarantees activity, so non-new projects are never dropped).
+        Regression: r.get(key, "") yields None for an explicit null and
+        the window comparison crashed the whole run.
+        """
+        project = {
+            "id": 1, "path_with_namespace": "o/r", "star_count": 5,
+            "forks_count": 0, "description": None, "created_at": None,
+            "last_activity_at": None, "web_url": None,
+        }
+        mock_get.return_value = [project]
+        results = client.search_repos(top_n=5)
+        assert [r.full_name for r in results.get("Active & Relevant", [])] == ["o/r"]
+
+    @patch("daily_github_pulse.forges.gitlab.get_json")
+    def test_page_size_raised_when_filters_active(self, mock_get, client):
+        """per_page is raised to the cap when client-side filters are active.
+
+        Scenario: top_n=5 with and without --language. Expectation: the
+        unfiltered run requests per_page=10; the filtered run requests
+        the full cap of 100. Regression: the small page made client-side
+        filtering return empty although matches existed further down.
+        """
+        mock_get.return_value = []
+        client.search_repos(top_n=5)
+        assert mock_get.call_args.kwargs["params"]["per_page"] == 10
+        client.search_repos(language="Python", top_n=5)
+        assert mock_get.call_args.kwargs["params"]["per_page"] == 100

@@ -126,18 +126,22 @@ class GitLabClient(ForgeClient):
         GitLab doesn't have a native "trending" endpoint, so we search
         projects sorted by stars, filtered by recent activity.
 
-        Implementation details: a single ``GET /projects`` call is made
-        with ``order_by=last_activity_at``, ``sort=desc``,
-        ``per_page=min(top_n * 2, 100)`` and
+        Implementation details: ``GET /projects`` is called with
+        ``order_by=last_activity_at``, ``sort=desc`` and
         ``last_activity_after=<since_date>T00:00:00Z`` (the look-back
-        window, ISO date of ``today(UTC) - since_days``). Keyword terms
-        are sent through the plain-text ``search`` parameter: ``q.keyword``
-        wins over ``q.keywords``, wildcard-expanded groups (terms
-        containing both ``(`` and ``)``) are dropped because they would be
-        matched literally, and the remaining terms are space-joined. If
-        ``language`` is set, the lowercased language name is appended to
-        ``search`` as an extra free-text term (GitLab has no language
-        qualifier).
+        window, ``SearchQuery.since_date``). Keyword terms are sent
+        through the plain-text ``search`` parameter: ``q.keyword`` wins
+        over ``q.keywords``, wildcard-expanded groups (terms containing
+        both ``(`` and ``)``) are dropped because they would be matched
+        literally. Because plain text matches ALL words,
+        ``keyword_op="OR"`` with multiple terms fetches **one page per
+        term** and merges the results (deduplicated by
+        ``path_with_namespace``, re-ranked by stars) instead of silently
+        narrowing to AND (round 7). ``per_page`` is ``min(top_n * 2,
+        100)``, raised to the full cap of 100 whenever a client-side
+        filter is active; pagination is not followed. If ``language`` is
+        set, the lowercased language name is appended to ``search`` as
+        an extra free-text term (GitLab has no language qualifier).
 
         Each project is normalized to :class:`ForgeRepo` (``id`` →
         ``id``, ``path_with_namespace`` → ``full_name``, ``star_count`` →
@@ -208,45 +212,76 @@ class GitLabClient(ForgeClient):
         # match nothing.  Send only simple terms to narrow candidates — the
         # client-side filter below enforces the exact boolean semantics.
         simple_terms = [t for t in search_terms if not ("(" in t and ")" in t)]
-        search_query = " ".join(simple_terms) if simple_terms else ""
 
-        params = {
-            "order_by": "last_activity_at",
-            "sort": "desc",
-            "per_page": min(q.top_n * 2, 100),
-            "last_activity_after": f"{since_date}T00:00:00Z",
-        }
-        if search_query:
-            params["search"] = search_query
-        if q.language:
-            lang_term = q.language.lower()
-            params["search"] = f"{params.get('search', '')} {lang_term}".strip()
+        # A plain-text ``search`` matches projects containing ALL of its
+        # words, so space-joining OR terms into one query would silently
+        # narrow to AND semantics. Fetch one page per term and merge
+        # instead (round 7). The page size is raised to the full cap
+        # whenever a client-side filter is active, since those filters
+        # shrink the pool. Residual limitation: pagination is not
+        # followed, so matches beyond the page cap can go unseen.
+        op = str(q.keyword_op).strip().upper()
+        filters_active = bool(
+            q.language or q.keyword or q.keywords or q.keyword_not or q.bool_query
+        )
+        per_page = 100 if filters_active else min(q.top_n * 2, 100)
+        if op == "OR" and len(simple_terms) > 1:
+            term_queries: list[list[str]] = [[t] for t in simple_terms]
+        else:
+            term_queries = [simple_terms]
 
         session = self._session()
+        merged: list[dict] = []
+        seen_names: set = set()
         try:
-            projects = get_json(session, f"{self.base_url}/projects", params=params)
+            for terms in term_queries:
+                params = {
+                    "order_by": "last_activity_at",
+                    "sort": "desc",
+                    "per_page": per_page,
+                    "last_activity_after": f"{since_date}T00:00:00Z",
+                }
+                search_parts = list(terms)
+                if q.language:
+                    # GitLab has no language qualifier; the lowercased
+                    # language name rides along as a free-text term.
+                    search_parts.append(q.language.lower())
+                if search_parts:
+                    params["search"] = " ".join(search_parts)
+                projects = get_json(session, f"{self.base_url}/projects", params=params)
+                for p in projects:
+                    name = p.get("path_with_namespace") or ""
+                    if not name or name in seen_names:
+                        continue
+                    seen_names.add(name)
+                    merged.append(p)
         finally:
             # Errors propagate (R6-2): the CLI turns them into a clean
             # one-line failure + exit 1, and multi-forge mode keeps its
             # per-forge warn-and-continue semantics.
             session.close()
 
+        # Each per-term page arrives activity-sorted; the concatenation
+        # does not, so re-rank the merged pool by stars before
+        # categorising.
+        merged.sort(key=lambda p: p.get("star_count") or 0, reverse=True)
+
         # Categorize results
         new_repos = []
         active_repos = []
 
-        for p in projects:
+        for p in merged:
             repo = ForgeRepo(
                 forge="gitlab",
-                id=str(p.get("id", "")),
-                full_name=p.get("path_with_namespace", ""),
-                stars=p.get("star_count", 0),
-                forks=p.get("forks_count", 0),
+                id=str(p.get("id") or ""),
+                full_name=p.get("path_with_namespace") or "",
+                stars=p.get("star_count") or 0,
+                forks=p.get("forks_count") or 0,
                 language=None,
                 description=p.get("description"),
-                created_at=p.get("created_at", ""),
-                updated_at=p.get("last_activity_at", ""),
-                url=p.get("web_url", ""),
+                created_at=p.get("created_at") or "",
+                updated_at=p.get("last_activity_at") or "",
+                url=p.get("web_url") or "",
             )
 
             # Client-side boolean filter: GitLab's API has no qualifier
@@ -255,8 +290,10 @@ class GitLabClient(ForgeClient):
             if not repo_matches_query(repo, q):
                 continue
 
-            created = p.get("created_at", "")
-            if created >= since_date:
+            # Window check on the normalised (null-coerced) field —
+            # ``p.get(key, "")`` would yield None for an explicit JSON
+            # null and crash the comparison (round 7).
+            if repo.created_at >= since_date:
                 new_repos.append(repo)
             else:
                 active_repos.append(repo)

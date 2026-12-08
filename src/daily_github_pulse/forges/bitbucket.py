@@ -140,10 +140,16 @@ class BitbucketClient(ForgeClient):
         when simple keyword terms exist — a free-text ``q`` (simple
         terms only: ``q.keyword`` preferred, else ``q.keywords``;
         wildcard groups containing ``(``/``)`` are dropped because they
-        are not expressible in Bitbucket's ``q``). Neither ``sort`` nor
-        ``q`` is a documented v2 capability for this endpoint, so the
-        API may silently ignore them; the returned list may therefore be
-        in arbitrary order.
+        are not expressible in Bitbucket's ``q``). Because plain text
+        matches ALL words, ``keyword_op="OR"`` with multiple terms
+        fetches **one page per term** and merges the results
+        (deduplicated by ``full_name``, re-ranked by stars) instead of
+        silently narrowing to AND (round 7); ``pagelen`` is raised to
+        the full cap of 50 whenever a client-side filter is active, and
+        pagination is not followed. Neither ``sort`` nor ``q`` is a
+        documented v2 capability for this endpoint, so the API may
+        silently ignore them; the returned list may therefore be in
+        arbitrary order.
 
         Results are read from the payload's ``"values"`` key (dict
         responses only) and normalized to :class:`ForgeRepo`:
@@ -223,21 +229,50 @@ class BitbucketClient(ForgeClient):
         # GET /repositories — the API may silently ignore them, which
         # makes this search best effort. Boolean/keyword semantics are
         # still enforced client-side below.
-        params = {
-            "sort": "-stargazers_count",
-            "pagelen": min(q.top_n * 2, 50),
-        }
-
-        if simple_terms:
-            params["q"] = " ".join(simple_terms)
+        #
+        # A plain-text ``q`` matches documents containing ALL of its
+        # words, so ``keyword_op="OR"`` with multiple terms fetches one
+        # page per term and merges the results (deduplicated by
+        # ``full_name``, re-ranked by stars) instead of silently
+        # narrowing to AND (round 7). ``pagelen`` is raised to the full
+        # cap whenever a client-side filter is active; pagination is not
+        # followed.
+        op = str(q.keyword_op).strip().upper()
+        filters_active = bool(
+            q.language or q.keyword or q.keywords or q.keyword_not or q.bool_query
+        )
+        pagelen = 50 if filters_active else min(q.top_n * 2, 50)
+        if op == "OR" and len(simple_terms) > 1:
+            term_queries: list[list[str]] = [[t] for t in simple_terms]
+        else:
+            term_queries = [simple_terms]
 
         session = self._session()
+        merged: list[dict] = []
+        seen_names: set = set()
         try:
-            data = get_json(session, f"{self.BASE_URL}/repositories", params=params)
-            repos_data = data.get("values", []) if isinstance(data, dict) else []
+            for terms in term_queries:
+                params = {
+                    "sort": "-stargazers_count",
+                    "pagelen": pagelen,
+                }
+                if terms:
+                    params["q"] = " ".join(terms)
+                data = get_json(session, f"{self.BASE_URL}/repositories", params=params)
+                repos_data = data.get("values", []) if isinstance(data, dict) else []
+                for r in repos_data:
+                    name = r.get("full_name") or ""
+                    if not name or name in seen_names:
+                        continue
+                    seen_names.add(name)
+                    merged.append(r)
         finally:
             # Errors propagate (R6-2) — see the note in gitlab.py.
             session.close()
+
+        # Each per-term page arrives star-sorted; the concatenation does
+        # not, so re-rank the merged pool before categorising.
+        merged.sort(key=lambda r: r.get("stargazers_count") or 0, reverse=True)
 
         # Categorize results. Bitbucket offers no server-side date
         # filter either, so — like Gitea — the window checks are
@@ -247,20 +282,21 @@ class BitbucketClient(ForgeClient):
         new_repos = []
         active_repos = []
 
-        for r in repos_data[: q.top_n * 2]:
-            lang = r.get("language")
+        for r in merged:
+            links = r.get("links") or {}
+            html = links.get("html") or {}
 
             repo = ForgeRepo(
                 forge="bitbucket",
-                id=r.get("uuid", ""),
-                full_name=r.get("full_name", ""),
-                stars=r.get("stargazers_count", 0),
-                forks=r.get("forks_count", 0),
-                language=lang,
+                id=str(r.get("uuid") or ""),
+                full_name=r.get("full_name") or "",
+                stars=r.get("stargazers_count") or 0,
+                forks=r.get("forks_count") or 0,
+                language=r.get("language"),
                 description=r.get("description"),
-                created_at=r.get("created_on", ""),
-                updated_at=r.get("updated_on", ""),
-                url=r.get("links", {}).get("html", {}).get("href", ""),
+                created_at=r.get("created_on") or "",
+                updated_at=r.get("updated_on") or "",
+                url=html.get("href") or "",
             )
 
             # Client-side boolean filter: Bitbucket's API has no qualifier
@@ -275,11 +311,12 @@ class BitbucketClient(ForgeClient):
             ):
                 continue
 
-            created = r.get("created_on", "")
-            updated = r.get("updated_on", "")
-            if created >= since_date:
+            # Window checks on the normalised (null-coerced) fields —
+            # ``r.get(key, "")`` would yield None for an explicit JSON
+            # null and crash the comparison (round 7).
+            if repo.created_at >= since_date:
                 new_repos.append(repo)
-            elif updated >= since_date:
+            elif repo.updated_at >= since_date:
                 active_repos.append(repo)
 
         results = {}

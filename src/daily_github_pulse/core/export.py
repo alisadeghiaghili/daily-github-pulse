@@ -97,9 +97,12 @@ def build_export_row(repo: dict, rank: int, category: str, snapshots: dict) -> d
         "daily_velocity": daily_velocity(repo, snapshots),
         "forks": repo["forks_count"],
         "language": repo.get("language") or "",
-        "description": (repo.get("description") or "").replace("\n", " "),
-        "created_at": repo["created_at"][:10],
-        "updated_at": repo["updated_at"][:10],
+        # Truncated like the ForgeRepo path (round 7) — the two row
+        # builders used to disagree on description length for the same
+        # run. Newlines become spaces; an explicit null date coerces.
+        "description": (repo.get("description") or "").replace("\n", " ")[:200],
+        "created_at": (repo["created_at"] or "")[:10],
+        "updated_at": (repo["updated_at"] or "")[:10],
         "url": repo["html_url"],
     }
 
@@ -143,10 +146,10 @@ def build_forge_export_row(
     Same column set as :func:`build_export_row` plus an extra ``forge``
     key identifying the source forge (``"github"``, ``"gitlab"``,
     ``"gitea"``, ``"bitbucket"``). The description has newlines
-    replaced with spaces and is truncated to 200 characters (unlike
-    the legacy dict path, which keeps it whole). ``star_delta`` /
-    ``daily_velocity`` may be ``None`` on the first run before any
-    snapshot exists.
+    replaced with spaces and is truncated to 200 characters — the same
+    bound :func:`build_export_row` applies since round 7, so both row
+    shapes agree. ``star_delta`` / ``daily_velocity`` may be ``None``
+    on the first run before any snapshot exists.
 
     Args:
         repo:       Normalized repository from a forge client
@@ -171,8 +174,10 @@ def build_forge_export_row(
         "forks": repo.forks,
         "language": repo.language or "",
         "description": (repo.description or "").replace("\n", " ")[:200],
-        "created_at": repo.created_at[:10],
-        "updated_at": repo.updated_at[:10],
+        # ``or ""`` guards hand-built ForgeRepo objects whose timestamps
+        # are an explicit None (round 7).
+        "created_at": (repo.created_at or "")[:10],
+        "updated_at": (repo.updated_at or "")[:10],
         "url": repo.url,
     }
 
@@ -206,7 +211,9 @@ def build_forge_dev_export_row(user: Any, rank: int) -> dict:
         "forge": user.forge,
         "login": user.login,
         "name": user.name or "",
-        "company": (user.company or "").lstrip("@"),
+        # Whitespace-stripped and leading-@ removed, exactly like the
+        # legacy dict builder (round 7 — " @GitHub " used to survive).
+        "company": (user.company or "").strip().lstrip("@"),
         "location": user.location or "",
         "public_repos": user.public_repos,
         "followers": user.followers,

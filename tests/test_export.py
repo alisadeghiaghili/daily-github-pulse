@@ -372,3 +372,53 @@ class TestWriteOutput:
         """
         write_output("hello", None, "json")
         assert capsys.readouterr().out == "hello\n"
+
+# ─────────────────────────────────────────────
+# Round 7 hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7ExportHardening:
+    """Consistency and null-safety fixes across the row builders."""
+
+    def test_legacy_description_truncated_to_200(self, legacy_repo):
+        """The legacy dict path truncates descriptions like the forge path.
+
+        Scenario: a 500-character description. Expectation: length 200.
+        Regression: the two row builders disagreed on description length
+        for the same run (legacy kept it whole, forge truncated).
+        """
+        legacy_repo["description"] = "y" * 500
+        row = build_export_row(legacy_repo, 1, "C", {})
+        assert len(row["description"]) == 200
+
+    def test_legacy_null_date_coerces_to_empty(self, legacy_repo):
+        """An explicit null timestamp exports "" instead of raising."""
+        legacy_repo["created_at"] = None
+        row = build_export_row(legacy_repo, 1, "C", {})
+        assert row["created_at"] == ""
+
+    def test_forge_dev_row_strips_company_whitespace(self):
+        """ForgeUser company is whitespace-stripped like the dict builder.
+
+        Scenario: company=" @GitHub ". Expectation: "GitHub". Regression:
+        the forge builder lstripped "@" without stripping, so padded
+        companies survived into CSV with the "@" attached.
+        """
+        user = ForgeUser(
+            forge="github", login="octocat", name=None, company=" @GitHub ",
+            location=None, bio=None, public_repos=1, followers=2,
+            following=0, url="u",
+        )
+        row = build_forge_dev_export_row(user, 1)
+        assert row["company"] == "GitHub"
+
+    def test_forge_row_null_dates_coerce_to_empty(self):
+        """Hand-built ForgeRepo objects with None timestamps export ""."""
+        repo = ForgeRepo(
+            forge="gitea", id="1", full_name="o/r", stars=1, forks=0,
+            language=None, description=None, created_at=None,
+            updated_at=None, url="u",
+        )
+        row = build_forge_export_row(repo, 1, "C", {})
+        assert row["created_at"] == ""
+        assert row["updated_at"] == ""

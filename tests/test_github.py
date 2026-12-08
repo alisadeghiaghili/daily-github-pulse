@@ -249,3 +249,97 @@ class TestGitHubClient:
         assert isinstance(users[0], ForgeUser)
         assert users[0].login == "testuser"
         assert users[0].forge == "github"
+
+# ─────────────────────────────────────────────
+# Round 7 hardening regressions
+# ─────────────────────────────────────────────
+
+class TestRound7GitHubHardening:
+    """Exclusion-only queries, per_page clamping, and safe user payloads."""
+
+    @patch("daily_github_pulse.forges.github.get_json")
+    def test_exclusion_only_query_filters_client_side(self, mock_get):
+        """keyword_not without positive terms still excludes on GitHub.
+
+        Scenario: SearchQuery(keyword_not=["spam"]) with no positive
+        terms; the mocked API returns one clean and one spam repo for
+        both category queries. Expectation: the spam repo is absent from
+        every category. Regression: GitHub qualifiers cannot express an
+        exclusion-only search, so the exclusions were silently dropped —
+        on GitHub only; the other three forges honoured them.
+        """
+        from daily_github_pulse.core.query import SearchQuery
+
+        clean = {
+            "id": 1, "full_name": "ok/repo", "stargazers_count": 5000,
+            "forks_count": 10, "language": "Go", "description": "clean",
+            "created_at": "2025-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+            "html_url": "https://github.com/ok/repo",
+        }
+        spam = dict(clean, id=2, full_name="spam/repo", description="total spam")
+        mock_get.return_value = {"items": [clean, spam]}
+
+        q = SearchQuery(keyword_not=["spam"]).validate()
+        results = GitHubClient(token="t").search_repos(query=q)
+        names = [r.full_name for repos in results.values() for r in repos]
+        assert "ok/repo" in names
+        assert "spam/repo" not in names
+
+    @patch("daily_github_pulse.forges.github.get_json")
+    def test_per_page_clamped_to_100(self, mock_get):
+        """top_n > 100 must not forward per_page > 100 (GitHub 422s).
+
+        Scenario: search_repos(top_n=150). Expectation: every request
+        carries per_page=100. Regression: the raw value was forwarded
+        and GitHub's search API rejected pages above 100.
+        """
+        mock_get.return_value = {"items": []}
+        GitHubClient(token="t").search_repos(top_n=150)
+        assert mock_get.call_args_list
+        for call in mock_get.call_args_list:
+            assert call.kwargs["params"]["per_page"] == 100
+
+    @patch("daily_github_pulse.forges.github.requests.get")
+    def test_search_developers_skips_entries_without_login(self, mock_get):
+        """Malformed user entries (no login) are skipped, not KeyError.
+
+        Scenario: the first search query returns one valid and one
+        login-less entry; the second query returns the same payload; the
+        detail call returns the valid user. Expectation: exactly one
+        ForgeUser with login "ok". Regression: user["login"] direct
+        subscript crashed on payloads missing the key.
+        """
+        search_resp = MagicMock()
+        search_resp.json.return_value = {"items": [{"login": "ok"}, {"name": "no-login"}]}
+        search_resp.raise_for_status = MagicMock()
+        detail_resp = MagicMock()
+        detail_resp.json.return_value = {
+            "login": "ok", "name": "Ok", "followers": 5, "html_url": "u",
+        }
+        detail_resp.raise_for_status = MagicMock()
+        mock_get.side_effect = [search_resp, search_resp, detail_resp]
+
+        users = GitHubClient(token="t").search_developers(top_n=5)
+        assert [u.login for u in users] == ["ok"]
+
+    @patch("daily_github_pulse.forges.github.requests.get")
+    def test_search_developers_uses_utc_inclusive_window(self, mock_get):
+        """The developer window matches SearchQuery.since_date (UTC, inclusive).
+
+        Scenario: search_developers(since_days=1). Expectation: the
+        created: qualifier carries today's UTC date. Regression: the
+        old code used machine-local date.today() minus a full day, so
+        near UTC midnight the developer and repository windows disagreed
+        by a day.
+        """
+        from datetime import datetime, timezone
+
+        search_resp = MagicMock()
+        search_resp.json.return_value = {"items": []}
+        search_resp.raise_for_status = MagicMock()
+        mock_get.return_value = search_resp
+
+        GitHubClient(token="t").search_developers(since_days=1, top_n=5)
+        first_q = mock_get.call_args_list[0].kwargs["params"]["q"]
+        expected = f"created:>={datetime.now(timezone.utc).date().isoformat()}"
+        assert first_q.startswith(expected)

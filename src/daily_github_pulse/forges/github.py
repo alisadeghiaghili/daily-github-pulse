@@ -33,7 +33,7 @@ Key exports: :class:`GitHubClient` (registered under the name
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import requests
@@ -200,7 +200,8 @@ class GitHubClient(ForgeClient):
 
         Builds two server-side queries against ``GET
         /search/repositories`` (``sort=stars``, ``order=desc``,
-        ``per_page=top_n``), where *since_date* is the ISO calendar date
+        ``per_page=min(top_n, 100)`` — the search API rejects larger
+        pages), where *since_date* is the ISO calendar date
         ``today(UTC) - since_days`` (``SearchQuery.since_date``):
 
         * Search mode (a keyword/boolean constraint is active, see
@@ -221,7 +222,12 @@ class GitHubClient(ForgeClient):
         repository ``id`` (first category wins), and each item is mapped
         to :class:`ForgeRepo` (``stargazers_count`` → ``stars``,
         ``forks_count`` → ``forks``, ``html_url`` → ``url``, missing
-        optional fields default to ``0``/``None``/``""``).
+        optional fields default to ``0``/``None``/``""``; an explicit
+        JSON ``null`` is coerced the same way). Exclusion-only queries
+        (``keyword_not`` without positive terms) have no qualifier form
+        and are applied client-side via
+        :func:`~daily_github_pulse.core.boolean.repo_matches_query`,
+        matching the other three forges.
 
         Args:
             language:    Optional language filter, appended as a
@@ -306,7 +312,11 @@ class GitHubClient(ForgeClient):
                         "q": query_string,
                         "sort": "stars",
                         "order": "desc",
-                        "per_page": q.top_n,
+                        # GitHub's search API rejects per_page > 100 with
+                        # HTTP 422 — clamp instead of forwarding the raw
+                        # value (round 7; the other three clients already
+                        # clamped).
+                        "per_page": min(q.top_n, 100),
                     },
                 )
                 items = payload.get("items", [])
@@ -320,17 +330,30 @@ class GitHubClient(ForgeClient):
                         forge="github",
                         id=str(r["id"]),
                         full_name=r["full_name"],
-                        stars=r.get("stargazers_count", 0),
-                        forks=r.get("forks_count", 0),
+                        stars=r.get("stargazers_count") or 0,
+                        forks=r.get("forks_count") or 0,
                         language=r.get("language"),
                         description=r.get("description"),
-                        created_at=r.get("created_at", ""),
-                        updated_at=r.get("updated_at", ""),
-                        url=r.get("html_url", ""),
+                        created_at=r.get("created_at") or "",
+                        updated_at=r.get("updated_at") or "",
+                        url=r.get("html_url") or "",
                     ))
                 results[label] = repos
         finally:
             session.close()
+
+        # Exclusion-only queries (keyword_not without any positive
+        # term) have no GitHub qualifier form — there is no match-all
+        # base to attach ``NOT`` to — so the server path would silently
+        # drop them while the other three forges honour them
+        # client-side. Apply the exclusions here too (round 7).
+        if q.keyword_not and not (q.keyword or q.keywords or q.bool_query):
+            from daily_github_pulse.core.boolean import repo_matches_query
+
+            results = {
+                label: [r for r in repos if repo_matches_query(r, q)]
+                for label, repos in results.items()
+            }
 
         return results
 
@@ -352,8 +375,11 @@ class GitHubClient(ForgeClient):
         * ``followers:>100`` — established popular accounts.
 
         A ``language:<lang>`` qualifier is appended to both queries when
-        *language* is given. Note that *since_date* here is computed
-        locally with ``date.today()`` (machine-local date), not UTC.
+        *language* is given. Note that *since_date* here uses the current
+        **UTC** date with the same inclusive window as
+        :attr:`~daily_github_pulse.core.query.SearchQuery.since_date`
+        (``today - (since_days - 1)``), so developer and repository
+        windows agree across the UTC midnight boundary.
 
         After merging, each of the first *top_n* users is enriched with a
         ``GET /users/{login}`` detail call to fill ``name``, ``company``,
@@ -381,7 +407,8 @@ class GitHubClient(ForgeClient):
                 user-detail enrichment swallows these and falls back to
                 the search payload).
         """
-        since_date = (date.today() - timedelta(days=since_days)).isoformat()
+        today_utc = datetime.now(timezone.utc).date()
+        since_date = (today_utc - timedelta(days=since_days - 1)).isoformat()
         lang_qualifier = f" language:{language}" if language else ""
 
         queries = [
@@ -399,7 +426,8 @@ class GitHubClient(ForgeClient):
                 "q": query,
                 "sort": "followers",
                 "order": "desc",
-                "per_page": top_n,
+                # Search API rejects per_page > 100 (HTTP 422).
+                "per_page": min(top_n, 100),
             }
             resp = requests.get(
                 f"{self.BASE_URL}/search/users",
@@ -409,8 +437,11 @@ class GitHubClient(ForgeClient):
             )
             resp.raise_for_status()
             for user in resp.json().get("items", []):
-                if user["login"] not in seen_logins:
-                    seen_logins.add(user["login"])
+                login = user.get("login")
+                if not login:
+                    continue  # malformed payload entry — skip, don't KeyError
+                if login not in seen_logins:
+                    seen_logins.add(login)
                     raw_users.append(user)
                 if len(raw_users) >= top_n:
                     break

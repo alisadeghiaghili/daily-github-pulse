@@ -122,14 +122,21 @@ class GiteaClient(ForgeClient):
         """Search trending repositories on Gitea/Codeberg.
 
         Gitea's search API offers no date/activity parameter, so the
-        candidate pool is the instance's all-time top-starred repos:
-        ``GET /repos/search`` is called with ``sort=stars``,
-        ``order=desc`` and ``limit=min(top_n * 2, 50)``. Simple keyword
-        terms (``q.keyword`` preferred, else ``q.keywords``; wildcard
-        groups containing ``(``/``)`` dropped) are space-joined into the
-        plain-text ``q`` parameter. Language is *not* sent to the server
-        (Gitea's ``q`` would text-match ``language:python``); it is
-        filtered client-side instead.
+        candidate pool is the instance's top-starred repos:
+        ``GET /repos/search`` with ``sort=stars``, ``order=desc``.
+        Simple keyword terms (``q.keyword`` preferred, else
+        ``q.keywords``; wildcard groups containing ``(``/``)`` dropped)
+        narrow the candidates via the plain-text ``q`` parameter — and
+        because plain text matches ALL words, ``keyword_op="OR"`` with
+        multiple terms fetches **one page per term** and merges the
+        results (deduplicated by ``full_name``, re-ranked by stars)
+        instead of silently narrowing to AND (round 7). The page limit
+        is ``min(top_n * 2, 50)``, raised to the full cap of 50 whenever
+        a client-side filter (language/boolean/window) is active, since
+        those filters shrink the pool. Pagination is not followed:
+        matches beyond the page cap can still go unseen. Language is
+        *not* sent to the server (Gitea's ``q`` would text-match
+        ``language:python``); it is filtered client-side instead.
 
         The response may be a bare list or a dict wrapping results under
         ``"data"``; both are accepted. Each candidate is normalized to
@@ -203,25 +210,56 @@ class GiteaClient(ForgeClient):
         # candidate narrowing; the client-side filter enforces semantics.
         simple_terms = [t for t in search_terms if not ("(" in t and ")" in t)]
 
-        params = {
-            "sort": "stars",
-            "order": "desc",
-            "limit": min(q.top_n * 2, 50),
-        }
-        if simple_terms:
-            params["q"] = " ".join(simple_terms)
-        # NOTE: Gitea's ``q`` does not understand GitHub-style
-        # ``language:`` qualifiers — sending them literally would text-
-        # match "language:python". Language is filtered client-side
-        # below instead (R6-4).
+        # A plain-text ``q`` matches documents containing ALL of its
+        # words, so space-joining OR terms into one query would silently
+        # narrow to AND semantics and drop single-term matches that the
+        # client-side filter could never restore. Fetch one page per term
+        # and merge instead (round 7). Client-side filters (language,
+        # boolean, window) shrink the pool further, so request the full
+        # page cap whenever any filter is active. Residual limitation:
+        # pagination is not followed, so instances whose matching repos
+        # all sit beyond the cap may still under-report.
+        op = str(q.keyword_op).strip().upper()
+        filters_active = bool(
+            q.language or q.keyword or q.keywords or q.keyword_not or q.bool_query
+        )
+        limit = 50 if filters_active else min(q.top_n * 2, 50)
+        if op == "OR" and len(simple_terms) > 1:
+            term_queries: list[list[str]] = [[t] for t in simple_terms]
+        else:
+            term_queries = [simple_terms]
 
         session = self._session()
+        merged: list[dict] = []
+        seen_names: set = set()
         try:
-            data = get_json(session, f"{self.base_url}/repos/search", params=params)
-            repos_data = data.get("data", []) if isinstance(data, dict) else data
+            for terms in term_queries:
+                params = {
+                    "sort": "stars",
+                    "order": "desc",
+                    "limit": limit,
+                }
+                if terms:
+                    params["q"] = " ".join(terms)
+                # NOTE: Gitea's ``q`` does not understand GitHub-style
+                # ``language:`` qualifiers — sending them literally would
+                # text-match "language:python". Language is filtered
+                # client-side below instead (R6-4).
+                data = get_json(session, f"{self.base_url}/repos/search", params=params)
+                repos_data = data.get("data", []) if isinstance(data, dict) else data
+                for r in repos_data:
+                    name = r.get("full_name") or ""
+                    if not name or name in seen_names:
+                        continue
+                    seen_names.add(name)
+                    merged.append(r)
         finally:
             # Errors propagate (R6-2) — see the note in gitlab.py.
             session.close()
+
+        # Each per-term page arrives star-sorted; the concatenation does
+        # not, so re-rank the merged pool before categorising.
+        merged.sort(key=lambda r: r.get("stargazers_count") or 0, reverse=True)
 
         # Categorize: new vs active. Gitea's search API offers no
         # date/activity parameter, so candidates are all-time top-
@@ -233,18 +271,18 @@ class GiteaClient(ForgeClient):
         new_repos = []
         active_repos = []
 
-        for r in repos_data[: q.top_n * 2]:
+        for r in merged:
             repo = ForgeRepo(
                 forge="gitea",
-                id=str(r.get("id", "")),
-                full_name=r.get("full_name", ""),
-                stars=r.get("stargazers_count", 0),
-                forks=r.get("forks_count", 0),
+                id=str(r.get("id") or ""),
+                full_name=r.get("full_name") or "",
+                stars=r.get("stargazers_count") or 0,
+                forks=r.get("forks_count") or 0,
                 language=r.get("language"),
                 description=r.get("description"),
-                created_at=r.get("created_at", ""),
-                updated_at=r.get("updated_at", ""),
-                url=r.get("html_url", ""),
+                created_at=r.get("created_at") or "",
+                updated_at=r.get("updated_at") or "",
+                url=r.get("html_url") or "",
             )
 
             # Client-side boolean filter: Gitea's API has no qualifier
@@ -259,11 +297,12 @@ class GiteaClient(ForgeClient):
             ):
                 continue
 
-            created = r.get("created_at", "")
-            updated = r.get("updated_at", "")
-            if created >= since_date:
+            # Window checks on the normalised (null-coerced) fields —
+            # ``r.get(key, "")`` would yield None for an explicit JSON
+            # null and crash the comparison (round 7).
+            if repo.created_at >= since_date:
                 new_repos.append(repo)
-            elif updated >= since_date:
+            elif repo.updated_at >= since_date:
                 active_repos.append(repo)
 
         results = {}
