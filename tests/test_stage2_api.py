@@ -304,6 +304,138 @@ class TestCliSearchQueryWiring:
             assert q.keywords == ("LLM", "agent")
 
 
+class TestCliErrorHandling:
+    """R5-2/R5-3: API failures must produce clean CLI errors, not tracebacks."""
+
+    def test_rate_limit_exits_1_with_retry_hint(self, monkeypatch, capsys):
+        import sys as _sys
+
+        from daily_github_pulse import cli
+        from daily_github_pulse.core.http import RateLimitError
+
+        monkeypatch.setattr(_sys, "argv", ["prog", "--forge", "github"])
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.side_effect = RateLimitError(
+                "Rate limit exceeded for https://api.github.com.",
+                retry_after="42",
+            )
+            with pytest.raises(SystemExit) as exc_info:
+                cli.main()
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "github search failed" in err
+        assert "Retry after 42s" in err
+        # No traceback leaked to stderr
+        assert "Traceback" not in err
+
+    def test_http_error_exits_1_cleanly(self, monkeypatch, capsys):
+        import sys as _sys
+
+        from daily_github_pulse import cli
+        from daily_github_pulse.core.http import HttpError
+
+        monkeypatch.setattr(_sys, "argv", ["prog", "--forge", "github"])
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.side_effect = HttpError(
+                "HTTP 500 for https://api.github.com.", status_code=500
+            )
+            with pytest.raises(SystemExit) as exc_info:
+                cli.main()
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "github search failed" in err
+        assert "Traceback" not in err
+
+    def test_transport_error_exits_1_cleanly(self, monkeypatch, capsys):
+        import sys as _sys
+
+        import requests
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(_sys, "argv", ["prog", "--forge", "github"])
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.side_effect = requests.ConnectionError(
+                "connection reset"
+            )
+            with pytest.raises(SystemExit) as exc_info:
+                cli.main()
+
+        assert exc_info.value.code == 1
+        assert "Traceback" not in capsys.readouterr().err
+
+    def test_all_forges_failed_exits_1(self, monkeypatch, capsys):
+        import sys as _sys
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(
+            _sys, "argv", ["prog", "--forge", "github,gitlab"]
+        )
+        with patch("daily_github_pulse.forges.get_forge") as mock_gf:
+            mock_gf.return_value.search_repos.side_effect = RuntimeError("boom")
+            with pytest.raises(SystemExit) as exc_info:
+                cli.main()
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "All forge searches failed" in err
+
+
+class TestStreamHardening:
+    """R5-1: piped/redirected output on Windows must not crash on emoji."""
+
+    def test_reconfigures_streams_with_reconfigure(self, monkeypatch):
+        from daily_github_pulse import cli
+
+        calls: list[dict] = []
+
+        class FakeStream:
+            def reconfigure(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr(cli.sys, "stdout", FakeStream())
+        monkeypatch.setattr(cli.sys, "stderr", FakeStream())
+        cli._harden_streams()
+
+        assert calls == [{"encoding": "utf-8", "errors": "replace"}] * 2
+
+    def test_tolerates_streams_without_reconfigure(self, monkeypatch):
+        import io
+
+        from daily_github_pulse import cli
+
+        monkeypatch.setattr(cli.sys, "stdout", io.StringIO())
+        monkeypatch.setattr(cli.sys, "stderr", io.StringIO())
+        cli._harden_streams()  # must not raise
+
+    @pytest.mark.skipif(
+        "utf" in __import__("locale").getpreferredencoding(False).lower(),
+        reason="preferred encoding is already UTF-8",
+    )
+    def test_emoji_survives_pipe_after_hardening(self):
+        """End-to-end: a child process whose stdout is a pipe (locale code
+        page) can print emoji after _harden_streams()."""
+        import subprocess
+
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        code = (
+            "import sys;"
+            f"sys.path.insert(0, {src!r});"
+            "from daily_github_pulse.cli import _harden_streams;"
+            "_harden_streams();"
+            "print('\U0001f50d ok')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+        )
+        assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+        assert "\U0001f50d ok".encode("utf-8") in proc.stdout
+
+
 class TestGitHubClientSearchQuery:
     def test_accepts_search_query_object(self):
         from daily_github_pulse.forges.github import GitHubClient

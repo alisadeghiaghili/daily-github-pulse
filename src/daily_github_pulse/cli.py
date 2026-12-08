@@ -7,6 +7,9 @@ import os
 import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import NoReturn
+
+import requests
 
 try:
     from dotenv import load_dotenv
@@ -31,6 +34,7 @@ from daily_github_pulse.core.export import (
     export_json,
     write_output,
 )
+from daily_github_pulse.core.http import HttpError, RateLimitError
 from daily_github_pulse.core.periods import PERIOD_DAYS, resolve_period
 from daily_github_pulse.core.query import SearchQuery
 from daily_github_pulse.core.velocity import (
@@ -69,6 +73,42 @@ __all__ = [
     "search_multi_forge_developers",
     "main",
 ]
+
+
+def _harden_streams() -> None:
+    """Make stdout/stderr safe for piped/redirected output on Windows.
+
+    When stdout is not an interactive console, Python falls back to the
+    locale code page (cp1252/cp1256 on many Windows installs), which
+    cannot encode the emoji and box-drawing characters this tool prints
+    (🔍 ⭐ Δ ╭ …).  Forcing UTF-8 keeps pipes and redirects byte-exact
+    (``-o json | jq`` and friends expect UTF-8 anyway) and leaves
+    interactive consoles untouched — they write through the Windows
+    console API regardless of encoding.  Streams without ``reconfigure``
+    (e.g. captured test doubles) are skipped silently.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+def _fail_forge_search(forge_name: str, exc: BaseException) -> NoReturn:
+    """Report a single-forge search failure cleanly and exit 1.
+
+    Replaces the raw traceback that ``RateLimitError`` / ``HttpError`` /
+    transport errors used to produce (a v2.x regression: the old monolith
+    wrapped its search in try/except and exited with ``SystemExit(1)``).
+    """
+    hint = ""
+    retry_after = getattr(exc, "retry_after", None)
+    if retry_after:
+        hint = f"  Retry after {retry_after}s, or authenticate with a token."
+    print(f"  ✗  {forge_name} search failed: {exc}{hint}", file=sys.stderr)
+    sys.exit(1)
 
 
 def search_multi_forge(
@@ -125,6 +165,14 @@ def search_multi_forge(
             try:
                 _, results = future.result()
                 all_results[forge_name] = results
+            except RateLimitError as exc:
+                hint = (
+                    f"  Retry after {exc.retry_after}s." if exc.retry_after else ""
+                )
+                print(
+                    f"  ⚠  {forge_name} search failed: {exc}{hint}",
+                    file=sys.stderr,
+                )
             except Exception as exc:  # noqa: BLE001
                 print(f"  ⚠  {forge_name} search failed: {exc}", file=sys.stderr)
 
@@ -363,6 +411,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     """Parse CLI arguments and run the requested search."""
+    _harden_streams()
     parser = _build_arg_parser()
     args = parser.parse_args()
 
@@ -523,13 +572,24 @@ def main() -> None:
         from daily_github_pulse.forges import get_forge
 
         client = get_forge(forge_names[0])
-        repos_by_category = client.search_repos(query=search_q)
+        try:
+            repos_by_category = client.search_repos(query=search_q)
+        except RateLimitError as exc:
+            _fail_forge_search(forge_names[0], exc)
+        except (HttpError, requests.RequestException) as exc:
+            _fail_forge_search(forge_names[0], exc)
     else:
         multi_results = search_multi_forge(
             forge_names,
             query=search_q,
             gitea_url=args.gitea_url,
         )
+        if not multi_results:
+            print(
+                "  ✗  All forge searches failed — nothing to display.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         merged = merge_forge_results(multi_results, top_n=args.top)
         repos_by_category = {"All Forges": merged}
 
