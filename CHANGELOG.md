@@ -6,6 +6,61 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [3.2.3] — 2026-12-08
+
+Round-5 review remediation — found by a **live smoke test** (the crash
+and traceback bugs were invisible to the mocked test suite).
+
+### Fixed
+- **Crash on piped/redirected output (Windows)**: non-interactive stdout
+  falls back to the locale code page (cp1252/cp1256), which cannot encode
+  the emoji/box-drawing characters this tool prints — `daily-github-pulse
+  -o json | jq …` and `> results.txt` died with `UnicodeEncodeError`.
+  stdout/stderr are now reconfigured to UTF-8 at startup; interactive
+  consoles are unaffected.
+- **Raw tracebacks on API failures**: the single-forge path let
+  `RateLimitError` / `HttpError` / transport errors escape as tracebacks
+  (a v2.x regression — the old monolith caught them and exited 1). Search
+  failures now print one clean `✗ <forge> search failed: …` line and exit
+  1; a total multi-forge failure also exits 1 instead of rendering an
+  empty table with status 0.
+- **`--search-in ','`** (or empty) passed validation and emitted a field-less
+  `in:` — GitHub answers HTTP 400. Field-less scopes are now rejected by
+  `_validate_search_in` and by `SearchQuery.validate()` (clean exit 2).
+- **Code-like keywords with parentheses** (`--keywords "c(++)"`) were emitted
+  unquoted as invalid GitHub syntax; only terms that both look like groups
+  *and* parse as boolean expressions skip the phrase quotes now.
+- **Gitea README fetch was nondeterministic** when several variants exist
+  (`as_completed` picked whichever request finished first); it now resolves
+  in candidate priority order while staying parallel.
+- **AI filter ignored `--gitea-url`**: README snippets for custom Gitea
+  instances were fetched from gitea.com (always empty). `gitea_url` is now
+  threaded through `apply_ai_filter` → `is_repo_relevant` →
+  `fetch_readme_snippet`.
+- **Legacy façade double-parsed argv** (original review B8, never fixed or
+  documented): `cli.main()` is split into `main()` + `_run(args, parser)`;
+  the façade pre-parses once for its `GITHUB_TOKEN` global and forwards the
+  namespace. Stream hardening lives in `_run`, so both entry points stay
+  UTF-8 safe.
+- **Rate-limit `Retry-After`** is surfaced as a hint when the API sends it.
+
+### Changed
+- **Packaging**: `license = "MIT"` (PEP 639 SPDX expression) replaces the
+  deprecated table form; `setuptools>=77`; the superseded `License ::`
+  classifier removed. Wheel metadata now carries `License-Expression` /
+  `License-File` with no deprecation warnings.
+- **CI actions**: `actions/checkout` v4 → v7, `actions/setup-python`
+  v5 → v7 (node24 — clears the Node.js 20 deprecation annotations).
+
+### Tests
+- 12 new (306 total): clean-exit paths for rate-limit/HTTP/transport
+  errors, all-forges-failed exit 1, stream-hardening unit + end-to-end
+  pipe subprocess test (skipped on UTF-8 locales), degenerate
+  `search_in`, paren-keyword quoting, deterministic Gitea README priority,
+  Gitea-URL passthrough.
+
+---
+
 ## [3.2.2] — 2026-12-06
 
 ### Added
