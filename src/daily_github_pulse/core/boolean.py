@@ -185,8 +185,13 @@ def parse_boolean_query(expr: str) -> Union[Term, BoolNode]:
 
 
 def _validate_search_in(search_in: str) -> None:
-    """Raise ValueError if any token in search_in is invalid."""
+    """Raise ValueError if *search_in* names no fields or any invalid token."""
     tokens = {t.strip() for t in search_in.split(",") if t.strip()}
+    if not tokens:
+        raise ValueError(
+            "Invalid search_in: no fields given. "
+            f"Valid options: {sorted(VALID_SEARCH_IN)}"
+        )
     invalid = tokens - VALID_SEARCH_IN
     if invalid:
         raise ValueError(
@@ -272,13 +277,20 @@ def build_keyword_qualifier(
 def _needs_grouping(term: str) -> bool:
     """Return True when *term* is a pre-grouped boolean sub-expression.
 
-    Wildcard expansions like ``(analyse OR analyze)`` contain top-level
-    parentheses and must NOT be wrapped in an additional pair of
-    double-quotes (which would turn them into a literal-phrase search).
-    Ordinary multi-word phrases such as ``LLM agent`` have no
-    parentheses and ARE quoted as exact phrases.
+    Wildcard expansions like ``(analyse OR analyze)`` must NOT be wrapped
+    in an additional pair of double-quotes (which would turn them into a
+    literal-phrase search).  A term only qualifies when it starts with
+    ``(``, ends with ``)``, **and** parses as a valid boolean expression —
+    code-like keywords such as ``c(++)`` stay quoted phrases instead of
+    being emitted as unquoted (and likely invalid) GitHub syntax.
     """
-    return "(" in term and ")" in term
+    if not (term.startswith("(") and term.endswith(")")):
+        return False
+    try:
+        parse_boolean_query(term)
+    except ValueError:
+        return False
+    return True
 
 
 def _scoped_ast_fragment(node: Union[Term, BoolNode], scope: str) -> str:

@@ -75,10 +75,14 @@ class SearchQuery:
             ``self`` when valid (fluent style).
 
         Raises:
-            ValueError: If multiple keyword modes are set or ``keyword_op``
-                is not ``AND``/``OR``.
+            ValueError: If multiple keyword modes are set, ``keyword_op``
+                is not ``AND``/``OR``, ``search_in`` names no valid fields,
+                or ``top_n`` / ``since_days`` are below 1.
         """
-        from daily_github_pulse.core.boolean import VALID_KEYWORD_OPS
+        from daily_github_pulse.core.boolean import (
+            VALID_KEYWORD_OPS,
+            _validate_search_in,
+        )
 
         modes = sum(
             [
@@ -96,6 +100,7 @@ class SearchQuery:
                 f"Invalid keyword_op '{self.keyword_op}'. "
                 f"Valid options: {sorted(VALID_KEYWORD_OPS)}"
             )
+        _validate_search_in(self.search_in)
         if self.top_n < 1:
             raise ValueError("top_n must be >= 1")
         if self.since_days < 1:

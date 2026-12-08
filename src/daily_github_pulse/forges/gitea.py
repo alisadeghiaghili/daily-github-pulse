@@ -203,9 +203,12 @@ class GiteaClient(ForgeClient):
     def fetch_readme(self, full_name: str, max_chars: int = 800) -> str:
         """Fetch README snippet from Gitea/Codeberg.
 
-        Tries multiple README filenames in parallel for speed.
+        Tries multiple README filenames in parallel for speed, but
+        resolves them in candidate order so the winner is deterministic
+        (whichever request *finishes* first must not decide when several
+        variants exist).
         """
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from concurrent.futures import ThreadPoolExecutor
 
         candidates = ["README", "README.md", "README.MD", "README.rst", "README.txt"]
 
@@ -223,9 +226,9 @@ class GiteaClient(ForgeClient):
             return name, None
 
         with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
-            futures = {pool.submit(_try, c): c for c in candidates}
-            for future in as_completed(futures):
-                name, content = future.result()
+            futures = {name: pool.submit(_try, name) for name in candidates}
+            for name in candidates:  # priority order, not completion order
+                _, content = futures[name].result()
                 if content is not None:
                     return content
         return ""

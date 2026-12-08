@@ -63,6 +63,14 @@ class TestSearchQuery:
         assert len(q.since_date) == 10
         assert q.since_date.count("-") == 2
 
+    def test_degenerate_search_in_rejected_by_validate(self):
+        """R5-4: the CLI validates through SearchQuery, so a scope with no
+        fields fails fast with a clean parser error instead of a 400."""
+        with pytest.raises(ValueError, match="Invalid search_in"):
+            SearchQuery(search_in=",").validate()
+        with pytest.raises(ValueError, match="Invalid search_in"):
+            SearchQuery(search_in="topics").validate()
+
 
 class TestHttpHelpers:
     def test_open_session_sets_headers(self):

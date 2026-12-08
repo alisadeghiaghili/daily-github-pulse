@@ -575,6 +575,26 @@ class TestBuildKeywordQualifier:
         with pytest.raises(ValueError, match="Invalid search_in"):
             m.build_keyword_qualifier(["LLM"], search_in="topics")
 
+    def test_degenerate_search_in_raises_value_error(self):
+        """R5-4: a scope with no actual fields must be rejected, not
+        emitted as ' in:' (which GitHub answers with HTTP 400)."""
+        with pytest.raises(ValueError, match="Invalid search_in"):
+            m.build_keyword_qualifier(["LLM"], search_in=",")
+        with pytest.raises(ValueError, match="Invalid search_in"):
+            m.build_keyword_qualifier(["LLM"], search_in="")
+        with pytest.raises(ValueError, match="Invalid search_in"):
+            m.build_keyword_qualifier(["LLM"], search_in=" , ")
+
+    def test_code_like_keyword_with_parens_stays_quoted(self):
+        """R5-5: 'c(++)' is not a boolean expression — it must stay a
+        quoted phrase instead of being emitted as raw GitHub syntax."""
+        result = m.build_keyword_qualifier(["c(++)"])
+        assert result == '"c(++)" in:name,description'
+
+    def test_unbalanced_paren_keyword_stays_quoted(self):
+        result = m.build_keyword_qualifier(["(foo"])
+        assert result == '"(foo" in:name,description'
+
     def test_wildcard_expanded_term_not_quoted_as_phrase(self):
         """B1 regression: a wildcard-expanded term like '(analyse OR analyze)'
         must NOT be wrapped in an extra pair of double-quotes, otherwise

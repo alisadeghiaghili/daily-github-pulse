@@ -114,6 +114,26 @@ class TestGiteaClient:
         assert result == "# README"
 
     @patch("daily_github_pulse.forges.gitea.requests.get")
+    def test_fetch_readme_candidate_priority_is_deterministic(self, mock_get, client):
+        """R5-6: when several README variants exist, the first candidate in
+        priority order wins — not whichever request finishes first."""
+        import time
+
+        def _fake_get(url, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            name = url.rsplit("/", 1)[-1]
+            if name == "README":
+                time.sleep(0.05)  # highest-priority candidate is slowest
+            resp.text = f"# {name}"
+            return resp
+
+        mock_get.side_effect = _fake_get
+
+        result = client.fetch_readme("owner/repo")
+        assert result == "# README"
+
+    @patch("daily_github_pulse.forges.gitea.requests.get")
     def test_search_developers(self, mock_get, client):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
