@@ -414,7 +414,17 @@ def main() -> None:
     _harden_streams()
     parser = _build_arg_parser()
     args = parser.parse_args()
+    _run(args, parser)
 
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Execute parsed CLI arguments.
+
+    Shared by :func:`main` and the legacy ``github_repo_of_the_day``
+    façade so the façade can pre-parse once (for its module-level
+    ``GITHUB_TOKEN`` global) without parsing a second time.
+    """
+    _harden_streams()
     if args.clear_snapshots:
         if SNAPSHOT_FILE.exists():
             SNAPSHOT_FILE.unlink()
@@ -626,6 +636,7 @@ def main() -> None:
                     config=ai_config,
                     fallback=args.ai_filter_fallback,
                     verbose=True,
+                    gitea_url=args.gitea_url,
                 )
             except RuntimeError as exc:
                 print(f"AI filter error: {exc}", file=sys.stderr)

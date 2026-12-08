@@ -288,8 +288,16 @@ def _build_arg_parser():
 
 
 def main() -> None:
-    """Run the multi-forge CLI (shared implementation)."""
+    """Run the multi-forge CLI (shared implementation).
+
+    Parses argv exactly once and forwards the namespace to
+    :func:`daily_github_pulse.cli._run` — the pre-parse exists solely to
+    keep this module's legacy ``GITHUB_TOKEN`` global in sync for library
+    callers; the CLI itself no longer re-parses.
+    """
     global GITHUB_TOKEN  # noqa: PLW0603
+
+    from daily_github_pulse import cli as _cli
 
     parser = _build_arg_parser()
     args = parser.parse_args()
@@ -297,9 +305,7 @@ def main() -> None:
         GITHUB_TOKEN = args.token
         os.environ["GITHUB_TOKEN"] = args.token
 
-    from daily_github_pulse.cli import main as pulse_main
-
-    pulse_main()
+    _cli._run(args, parser)
 
 
 if __name__ == "__main__":

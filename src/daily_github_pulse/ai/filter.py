@@ -96,6 +96,7 @@ def fetch_readme_snippet(
     max_chars: int = 800,
     token: str | None = None,
     forge: str | None = None,
+    gitea_url: str | None = None,
 ) -> str:
     """
     Fetch the first ``max_chars`` characters of a repo's README.
@@ -107,6 +108,9 @@ def fetch_readme_snippet(
         forge:  Optional forge identifier.  When set and not ``"github"``
                 the corresponding forge client's ``fetch_readme()`` is
                 used instead of the hardcoded GitHub endpoint.
+        gitea_url: Optional custom Gitea/Codeberg base URL (as passed to
+                ``--gitea-url``); forwarded to the Gitea client so README
+                snippets come from the user's instance, not gitea.com.
 
     Returns:
         README snippet, or ``""`` if unavailable.
@@ -115,7 +119,10 @@ def fetch_readme_snippet(
         try:
             from daily_github_pulse.forges import get_forge
 
-            client = get_forge(forge)
+            client_kwargs = {}
+            if forge == "gitea" and gitea_url:
+                client_kwargs["base_url"] = f"{gitea_url.rstrip('/')}/api/v1"
+            client = get_forge(forge, **client_kwargs)
             return client.fetch_readme(full_name, max_chars=max_chars)
         except Exception:
             return ""
@@ -210,6 +217,7 @@ def is_repo_relevant(
     repo,
     query: str,
     config: AIFilterConfig,
+    gitea_url: str | None = None,
 ) -> tuple[bool, str]:
     """
     Ask the LLM whether a repository is relevant to ``query``.
@@ -238,7 +246,7 @@ def is_repo_relevant(
             forge = "gitea"
         elif "bitbucket" in html_url:
             forge = "bitbucket"
-    readme = fetch_readme_snippet(full_name, forge=forge)
+    readme = fetch_readme_snippet(full_name, forge=forge, gitea_url=gitea_url)
 
     user_message = (
         f"User intent: {query}\n\n"
@@ -267,6 +275,7 @@ def apply_ai_filter(
     config: AIFilterConfig,
     fallback: str = "fail",
     verbose: bool = True,
+    gitea_url: str | None = None,
 ) -> dict:
     """
     Filter categories to only LLM-relevant repositories.
@@ -277,6 +286,7 @@ def apply_ai_filter(
         config:            LLM backend config.
         fallback:          ``"fail"`` or ``"passthrough"``.
         verbose:           Print per-repo progress to stderr.
+        gitea_url:         Custom Gitea base URL for README snippets.
 
     Returns:
         New dict with the same structure, containing only relevant repos.
@@ -296,7 +306,9 @@ def apply_ai_filter(
         kept: list = []
         for repo in repos:
             try:
-                relevant, reason = is_repo_relevant(repo, query, config)
+                relevant, reason = is_repo_relevant(
+                    repo, query, config, gitea_url=gitea_url
+                )
             except RuntimeError as exc:
                 if fallback == "passthrough":
                     print(

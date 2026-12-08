@@ -444,6 +444,40 @@ class TestStreamHardening:
         assert "\U0001f50d ok".encode("utf-8") in proc.stdout
 
 
+class TestAIFilterGiteaUrl:
+    """R5-7: README snippets for custom Gitea instances must use the
+    user's --gitea-url, not the default gitea.com endpoint."""
+
+    def test_fetch_readme_snippet_forwards_gitea_base_url(self):
+        from daily_github_pulse.ai.filter import fetch_readme_snippet
+
+        fake_client = MagicMock()
+        fake_client.fetch_readme.return_value = "# codeberg readme"
+        with patch(
+            "daily_github_pulse.forges.get_forge", return_value=fake_client
+        ) as mock_gf:
+            result = fetch_readme_snippet(
+                "owner/repo",
+                forge="gitea",
+                gitea_url="https://codeberg.org/",  # trailing slash on purpose
+            )
+        mock_gf.assert_called_once_with(
+            "gitea", base_url="https://codeberg.org/api/v1"
+        )
+        assert result == "# codeberg readme"
+
+    def test_fetch_readme_snippet_without_gitea_url_uses_default(self):
+        from daily_github_pulse.ai.filter import fetch_readme_snippet
+
+        fake_client = MagicMock()
+        fake_client.fetch_readme.return_value = ""
+        with patch(
+            "daily_github_pulse.forges.get_forge", return_value=fake_client
+        ) as mock_gf:
+            fetch_readme_snippet("owner/repo", forge="gitea")
+        mock_gf.assert_called_once_with("gitea")
+
+
 class TestGitHubClientSearchQuery:
     def test_accepts_search_query_object(self):
         from daily_github_pulse.forges.github import GitHubClient
