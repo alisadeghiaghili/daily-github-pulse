@@ -84,7 +84,7 @@ pip install pytest-cov
 pytest tests/ --cov=github_repo_of_the_day --cov=daily_github_pulse --cov=forges --cov-report=term-missing
 ```
 
-All tests must pass before opening a PR (currently 380+). The CI matrix runs on Python 3.9–3.14 and lints with `ruff`.
+All tests must pass before opening a PR (currently 380+). The CI matrix runs on Python 3.10–3.14 and lints with `ruff`.
 
 ---
 

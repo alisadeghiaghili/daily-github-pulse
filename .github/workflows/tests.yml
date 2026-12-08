@@ -15,11 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Ubuntu 26.04 (ubuntu-latest) ships no Python 3.9 builds;
-          # the last image with them is 24.04
-          # (actions/python-versions manifest: 3.9.25-linux-24.04-x64).
-          - python-version: "3.9"
-            os: ubuntu-24.04
+          # Python 3.9 was dropped in round 7 (end-of-life October 2025);
+          # the floor is 3.10, which every current ubuntu-latest image ships.
           - python-version: "3.10"
             os: ubuntu-latest
           - python-version: "3.11"
