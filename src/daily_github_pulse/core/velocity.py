@@ -242,9 +242,10 @@ def _repo_star_key_and_count(repo: Any) -> tuple[str, int] | None:
         KeyError: If *repo* is a dict missing ``full_name`` or
             ``stargazers_count``.
     """
-    from daily_github_pulse.forges.base import ForgeRepo
-
-    if isinstance(repo, ForgeRepo):
+    # Duck-typed instead of isinstance(repo, ForgeRepo): importing
+    # forges.base here would close a core → forges → core import cycle.
+    # ForgeRepo is the only payload type carrying these three attributes.
+    if hasattr(repo, "forge") and hasattr(repo, "full_name") and hasattr(repo, "stars"):
         return f"{repo.forge}:{repo.full_name}", repo.stars
     if isinstance(repo, dict):
         return f"github:{repo['full_name']}", repo["stargazers_count"]

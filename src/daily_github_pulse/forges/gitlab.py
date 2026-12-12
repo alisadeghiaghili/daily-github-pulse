@@ -40,7 +40,7 @@ from daily_github_pulse.core.http import get_json, open_session
 from daily_github_pulse.core.query import SearchQuery
 
 from .base import ForgeClient, ForgeRepo, ForgeUser, resolve_search_query
-from . import register_forge
+from .registry import register_forge
 
 
 @register_forge("gitlab")
