@@ -25,7 +25,7 @@ Architecture overview:
 Key exports:
 
 * ``VERSION`` / ``__version__`` — the package version string (e.g.
-  ``"3.2.3"``), used by ``cli.py`` for the ``--version`` flag.
+  ``"3.2.4"``), used by ``cli.py`` for the ``--version`` flag.
 
 Example:
     Print the installed version from Python::
@@ -36,7 +36,7 @@ Example:
 
 from __future__ import annotations
 
-__version__ = "3.2.3"
+__version__ = "3.2.4"
 VERSION = __version__
 
 __all__ = ["VERSION", "__version__"]

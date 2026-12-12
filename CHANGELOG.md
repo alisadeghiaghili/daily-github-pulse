@@ -8,6 +8,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [3.2.4] — 2026-12-12
+
 Round-7 critical review remediation — a deep-dive pass over the
 round-6-remediated tree (mocked probes, no network). Every finding below
 is fixed with regression tests: **434 tests pass** (was 381), coverage
@@ -134,6 +138,16 @@ is fixed with regression tests: **434 tests pass** (was 381), coverage
 - 53 new regression tests across display, boolean/query, the four forge
   suites, export, velocity, and CLI wiring; total 434 (was 381);
   ruff + mypy clean.
+
+### Architecture (Archify Code Analysis, 2026-12-12)
+
+- Broke the two `core ↔ forges` import cycles the Code Analysis found.
+  `core/velocity.py` now duck-types the `ForgeRepo` payload instead of
+  lazily importing it, and the forge registry (`FORGE_REGISTRY`,
+  `DEFAULT_FORGE`, `register_forge`) moved to a new leaf module
+  `forges/registry.py` that the four clients import directly; the package
+  `__init__` re-exports it, so the public surface, shim identity, and
+  behaviour are unchanged (434 tests, ruff, and mypy stay green).
 
 Round-6 review remediation ([REVIEW-2026-12-08.md](REVIEW-2026-12-08.md));
 findings R6-1 … R6-11 all addressed.
